@@ -159,12 +159,15 @@ under `gamepads`, with its XInput `slot` or the `error` it ended in; a macOS pad
 and names its `kind` and `profile`, a Linux pad its `kind` and its `device`: the event device a
 game reads (`/dev/input/event7`), or with `--gamepad uhid` and `--gamepad dualsense` the pad's
 `hidraw` node (`/dev/hidraw3`) and, as `uniq`, what the pad is known by: the controller's
-serial number, or the address made from it. `-v` echoes the bulky log fields (request bodies,
-decoded protobufs) to the console too.
+serial number, or the address made from it. Each controller also says whether it charges:
+`charge_state` is `battery`, `charging` or `charged` (or `null` until it said), and `charging`
+the same as true or false. `-v` echoes the bulky log fields (request bodies, decoded protobufs)
+to the console too.
 
 `GET /_input` is the short version, for a program that shows or uses what the controllers do:
 per controller the state of its link (`display_state`, `ready` or `input` once it is up), its
-`ip`, the seconds since it was last heard from (`last_seen_s`), `battery_percent`, `headset`,
+`ip`, the seconds since it was last heard from (`last_seen_s`), `battery_percent`, `charging`
+and `charge_state`, `headset`,
 `microphone` (whether it was asked for its microphone), its virtual `gamepad`, and `input`, the
 latest report: the buttons held by name (`held`), the sticks (`lx`, `ly`, `rx`, `ry`, -32768 to
 32767, up is positive) and the triggers (`l2`, `r2`, 0 to 255). `GET /_events` sends the same
@@ -272,6 +275,7 @@ Events worth knowing when something does not work:
 | `mic_stream_restarted` | a controller's sound went on with sequence numbers behind those it had; the recording goes on with it |
 | `controller_hardware` | one line at READY with what the controller says about itself: product, hardware and firmware builds, serial, headset |
 | `controller_battery` | the battery gauge moved (`percent`); it steps down one percent at a time |
+| `controller_power` | the controller went on its cable or off it (`charge_state`, `charging`; `value` is the raw power state, `via` says whether its state or a notification said it) |
 | `controller_audio_config` | the headset was plugged in or pulled (`headset`) |
 | `port_busy` | port 80 or 8008 is held by another program; the receiver goes on without it, 443 is the only port the controller needs |
 | `helper_exited` | the DNS sink or the SNTP server (`helper`) ended; `output` holds the last lines it wrote, which name the port another program holds |

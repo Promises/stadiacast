@@ -238,6 +238,16 @@ def test_the_battery_is_a_tenth_and_how_it_is_charged_and_full_while_it_is_not_k
     assert input_report(GamepadState(), 76)[53] == 7 and input_report(GamepadState())[53] == 0x2A
 
 
+def test_a_controller_on_its_cable_is_a_dualsense_that_charges():
+    """How the controller says it is powered (its power state) is the high half: 1 charging, 2
+    full for the state not seen yet that is taken for a battery the cable has filled, and on the
+    battery where it is not known."""
+    assert battery_byte(76, "charging") == 0x17
+    assert battery_byte(76, "battery") == battery_byte(76, None) == battery_byte(76, "unknown-9") == 0x07
+    assert battery_byte(97, "charged") == battery_byte(None, "charging") == 0x2A
+    assert input_report(GamepadState(), 41, "charging")[53] == 0x14
+
+
 def test_every_report_counts_itself_and_tells_its_time():
     report = input_report(GamepadState(buttons=int(Button.A)), 50)
     first, later = stamped(report, 7, 12345678), stamped(report, 263, 1 << 32 | 5)
@@ -488,12 +498,14 @@ class _FakeDualSensePad:
         self.device = f"/dev/hidraw{50 + len(self.created)}"
         self.states: list[GamepadState] = []
         self.batteries: list[int | None] = []
+        self.charge_states: list[str | None] = []
         self.rumble_cb: Any = None
         self.closed = False
         self.created.append(self)
 
-    def set_battery(self, percent: int | None) -> None:
+    def set_battery(self, percent: int | None, charge_state: str | None = None) -> None:
         self.batteries.append(percent)
+        self.charge_states.append(charge_state)
 
     def apply_state(self, state: GamepadState) -> None:
         self.states.append(state)
@@ -585,6 +597,10 @@ def test_the_pad_has_the_battery_level_from_the_start_and_when_it_moves(tmp_path
             fc.send_battery(0.63)  # the same again is no news
             await wait_for(lambda: single(rx).session["display"]["battery_samples"] == 2)
             assert pad.batteries == [64, 63] and not pad.states
+            assert pad.charge_states == ["battery", "battery"]  # its state said so as it connected
+            fc.send_power_state(2)  # a cable went in
+            await wait_for(lambda: pad.charge_states[-1] == "charging")
+            assert pad.batteries[-1] == 63
         finally:
             fc.close()
             await rx.stop()

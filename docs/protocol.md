@@ -184,6 +184,16 @@ keeps them in `/_status`.
   none while the level holds, so none at all on a full battery. `/_status` shows the level as
   `battery_percent`, from `f10` above until the gauge speaks; every change by the gauge is a
   `controller_battery` event.
+- **The power state, `ControllerToDisplay` #11** (`power_state`, one byte), and the same field
+  (11) of `GetControllerStateResponse`, where it comes as the controller connects: where the
+  power comes from. On two controllers on 316382, every session on the battery read 1, and a
+  cable that went in mid-session turned it to 2 within a second, back to 1 as it came out and
+  to 2 again as it went back in, with the gauge stepping upwards while it stayed 2. The firmware
+  maps the field from 1 to 3; 3 has not been seen, and is taken for a battery the cable has
+  filled. The receiver names them `battery`, `charging` and `charged` (`unknown-N` for anything else);
+  `/_status` and `/_input` show the name as `charge_state` and `charging` (true only for 2),
+  every change is a `controller_power` event, and a virtual pad that shows a battery
+  (`--gamepad dualsense`) charges with it.
 - **The audio configuration, `ControllerToDisplay` #4** (`audio_configuration_changed`): sent
   within a second of the headset going in (`mode` 1) or out (`mode` 0); `/_status` shows it
   as `headset`. Its `device_info` is the controller advertising an audio receiver of its
@@ -476,6 +486,7 @@ is never sent.
   microphone and with a headset's.
 - The battery gauge (#10) and the headset notification (#4) of §5, both seen live, and the
   hardware fields of `GetControllerStateResponse`.
+- The power state (#11) of §5, values 1 (the battery) and 2 (charging), seen live; 3 is assumed.
 - Omaha and Clearcut message formats, and the two ways a refused Clearcut handshake ends for
   the firmware (§7): at once after a TLS alert, after about 15 s without one.
 - The Bluetooth setup service of §11: the windowed reads, the key, the credentials and the

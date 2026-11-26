@@ -33,7 +33,7 @@ from stadiacast import SERVER_NAME, __version__
 from stadiacast.audio import ffmpeg_path, source_from_spec
 from stadiacast.certs import ensure_certificate, resolve_clock_pin
 from stadiacast.config import CLEARCUT_HOSTS, Config
-from stadiacast.controller import ControllerSession
+from stadiacast.controller import ControllerSession, is_charging
 from stadiacast.errors import SetupError
 from stadiacast.helpers import DNS_SINK, SNTP_SERVER, helper_command
 from stadiacast.http_server import HttpRequest, HttpResponse, HttpServer
@@ -1003,7 +1003,8 @@ class Receiver:
         The short version of ``/_status``, which is everything the receiver knows; ``/_events``
         sends it whenever it changes.  Per controller: ``display_state`` (``ready`` or ``input``
         once the link is up), ``ip``, ``last_seen_s`` (seconds since anything came from it; a
-        connected controller is heard from every 1.5 s), ``battery_percent``, ``headset``,
+        connected controller is heard from every 1.5 s), ``battery_percent``, ``charging`` and
+        ``charge_state``, ``headset``,
         ``microphone`` (whether it was asked for its microphone), its virtual ``gamepad`` as in
         ``/_status``, and ``input``: the latest report with the held buttons by name and
         ``age_s``, or ``None`` when this boot has sent none.
@@ -1032,6 +1033,8 @@ class Receiver:
                 "ip": ctl.ip,
                 "last_seen_s": round(now - ctl.last_seen, 1),
                 "battery_percent": display["battery_percent"],
+                "charging": is_charging(display["charge_state"]),
+                "charge_state": display["charge_state"],
                 "headset": display["headset"],
                 "microphone": ctl.mic_on,
                 "gamepad": pads.get(ctl.label),

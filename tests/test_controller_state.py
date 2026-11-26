@@ -7,7 +7,7 @@ import struct
 
 import pytest
 
-from stadiacast.controller import _as_level
+from stadiacast.controller import _as_level, charge_state, is_charging
 from tests.fake_controller import FakeController
 from tests.helpers import connect_firmware_flow, make_receiver, single, wait_for
 
@@ -118,6 +118,68 @@ def test_a_state_without_a_battery_level_leaves_it_to_the_gauge(tmp_path) -> Non
 
             fc.send_battery(0.41)
             await wait_for(lambda: cs.status()["battery_percent"] == 41)
+        finally:
+            fc.close()
+            await rx.stop()
+
+    asyncio.run(run())
+
+
+def test_the_power_state_is_named_and_says_whether_it_charges() -> None:
+    assert [charge_state(v) for v in (None, 1, 2, 3, 7)] == [None, "battery", "charging", "charged", "unknown-7"]
+    assert [is_charging(charge_state(v)) for v in (None, 1, 2, 3, 7)] == [None, False, True, False, None]
+
+
+def test_the_power_state_comes_with_the_state_and_when_a_cable_goes_in_or_out(tmp_path) -> None:
+    """ControllerToDisplay #11: 1 on the battery, 2 charging. The controller's state has it as it
+    connects; the notification comes when a cable goes in or out, and a repeat is no change."""
+
+    async def run() -> None:
+        rx = make_receiver(tmp_path)
+        await rx.start()
+        fc = await connect_firmware_flow(rx)
+        cs = single(rx)
+        try:
+            await asyncio.wait_for(fc.display_ready.wait(), 5)
+            await fc.keepalive()
+            await wait_for(lambda: cs.session["display"]["state"] == "ready")
+            assert (cs.status()["charge_state"], cs.status()["charging"]) == ("battery", False)
+            hardware = next(r for r in rx.log.records if r["event"] == "controller_hardware")
+            assert hardware["charge_state"] == "battery"
+
+            fc.send_power_state(2)
+            await wait_for(lambda: cs.status()["charging"] is True)
+            assert cs.status()["charge_state"] == "charging"
+            assert rx.live_state()["controllers"][cs.label]["charging"] is True
+            fc.send_power_state(2)  # the same again
+            fc.send_power_state(1)
+            await wait_for(lambda: cs.status()["charging"] is False)
+            power = [r for r in rx.log.records if r["event"] == "controller_power"]
+            assert [(r["charge_state"], r["via"]) for r in power] == [
+                ("battery", "controller_state"),
+                ("charging", "notification"),
+                ("battery", "notification"),
+            ]
+        finally:
+            fc.close()
+            await rx.stop()
+
+    asyncio.run(run())
+
+
+def test_a_state_without_a_power_state_leaves_it_unknown(tmp_path) -> None:
+    async def run() -> None:
+        rx = make_receiver(tmp_path)
+        await rx.start()
+        fc = await connect_firmware_flow(rx)
+        fc.power_state = None
+        cs = single(rx)
+        try:
+            await asyncio.wait_for(fc.display_ready.wait(), 5)
+            await fc.keepalive()
+            await wait_for(lambda: cs.session["display"]["state"] == "ready")
+            assert (cs.status()["charge_state"], cs.status()["charging"]) == (None, None)
+            assert "controller_power" not in rx.log.counts
         finally:
             fc.close()
             await rx.stop()

@@ -385,11 +385,12 @@ class VirtualGamepads:
             return
         self._apply(label, pad, state)
 
-    def battery(self, label: str, percent: int | None) -> None:
-        """The controller's battery level, for a pad that shows one to the system."""
+    def battery(self, label: str, percent: int | None, charge_state: str | None = None) -> None:
+        """The controller's battery level and whether it charges (a name of
+        :data:`~stadiacast.controller.CHARGE_STATES`), for a pad that shows a battery to the system."""
         set_battery = getattr(self._pads.get(label), "set_battery", None)
         if set_battery is not None:
-            set_battery(percent)
+            set_battery(percent, charge_state)
 
     def _apply(self, label: str, pad: PadBackend, state: GamepadState) -> None:
         try:
@@ -466,7 +467,8 @@ class VirtualGamepads:
         self._rumbles.setdefault(label, 0)
         ctl = self.rx.controllers.get(label)
         if ctl is not None:
-            self.battery(label, ctl.session["display"]["battery_percent"])  # known since before READY
+            display = ctl.session["display"]
+            self.battery(label, display["battery_percent"], display["charge_state"])  # known since before READY
         loop = asyncio.get_running_loop()
 
         def forward(large: int, small: int) -> None:  # from ViGEm's thread onto the loop

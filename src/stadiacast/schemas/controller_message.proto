@@ -73,7 +73,9 @@ message ControllerToDisplay {
     DisconnectRequest disconnect = 8;                      // request, on entry to R/S/WAITING_FOR_DISCONNECT_RESPONSE
     FloatValue message9 = 9;
     FloatValue notification10 = 10;                        // notification: battery level 0..1, one step per percent
-    UInt8Value notification11 = 11;                        // notification (enum 1..3 mapped)
+    UInt8Value power_state = 11;                           // notification: where the power comes from, on change:
+                                                           // 1 the battery, 2 charging (a cable went in); 3 is
+                                                           // in the firmware's range but not seen (taken for charged)
     Empty message12 = 12;
     Empty message13 = 13;
     Int64Value keepalive = 14;                             // request every 1.5 s in READY, sent empty
@@ -209,7 +211,7 @@ message GetControllerStateResponse {
   optional bool f8 = 8;
   optional DeviceInfo device_info = 9;
   optional fixed32 f10 = 10;
-  optional uint32 f11 = 11;                    // 1 byte, enum mapped from 1..3
+  optional uint32 power_state = 11;            // 1 byte; as ControllerToDisplay #11 (1 battery, 2 charging)
   optional string f12 = 12;                    // max 31; manufacturer ("Google, Inc.")
   optional string f13 = 13;                    // max 23
   optional string f14 = 14;                    // max 23; product and region code ("GA00722-GB")

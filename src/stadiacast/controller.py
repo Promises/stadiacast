@@ -49,6 +49,11 @@ DISPLAY_STATES = ("idle", "dtls-connected", "get-controller-state-sent", "contro
 MIC_ANSWER_TIMEOUT = 1.0
 #: How often one request is sent in all, and how often a controller that sends unasked is told to stop.
 MIC_TRIES = 4
+#: ``ControllerToDisplay`` #11 and ``GetControllerStateResponse.power_state``: where the controller's
+#: power comes from. 1 on every controller that ran on its battery; 2 within a second of a cable
+#: going in, back to 1 when it came out, with the gauge rising while it stayed 2. 3 is in the
+#: firmware's range and has not been seen: taken for a battery the cable has filled.
+CHARGE_STATES = {1: "battery", 2: "charging", 3: "charged"}
 
 #: Placeholder identity of this display in the discovery responses (the firmware only checks presence).
 DISPLAY_ID = SERVER_NAME
@@ -78,6 +83,21 @@ def _as_level(v: Any) -> float | None:
     return level if math.isfinite(level) and 0.0 <= level <= 1.0 else None
 
 
+def charge_state(power_state: int | None) -> str | None:
+    """The name of a power state (:data:`CHARGE_STATES`), ``unknown-N`` for a value never seen."""
+    if power_state is None:
+        return None
+    return CHARGE_STATES.get(power_state, f"unknown-{power_state}")
+
+
+def is_charging(state: str | None) -> bool | None:
+    """Whether a controller in this charge state takes power from its cable to fill its battery;
+    None when that is not known."""
+    if state in ("battery", "charged"):
+        return False
+    return True if state == "charging" else None
+
+
 def _fresh_display_session() -> dict[str, Any]:
     return {
         "state": "idle",
@@ -98,6 +118,9 @@ def _fresh_display_session() -> dict[str, Any]:
         "battery": None,
         "battery_percent": None,
         "battery_samples": 0,
+        # Where its power comes from (#11, and in its state): the raw value and its name.
+        "power_state": None,
+        "charge_state": None,
         "headset": None,
         "audio_mode": None,
         "audio_events": 0,
@@ -296,6 +319,8 @@ class ControllerSession:
             "local_ice": self.endpoint.local_params(),
             "udp": [self.cfg.advertise_ip, self.endpoint.local_port],
             "battery_percent": self.session["display"]["battery_percent"],
+            "charging": is_charging(self.session["display"]["charge_state"]),
+            "charge_state": self.session["display"]["charge_state"],
             "headset": self.session["display"]["headset"],
             "playback": self.audio_state(),
             "microphone": self.mic_state(),
@@ -1279,6 +1304,8 @@ class ControllerSession:
             self._on_input_rpc(msg.message3)
         elif kind == "notification" and variant == "notification10":
             self._on_battery(msg.notification10)
+        elif kind == "notification" and variant == "power_state":
+            self._set_power_state(msg.power_state.value, via="notification")
         elif kind == "notification" and variant == "audio_configuration_changed":
             self._on_audio_config(msg.audio_configuration_changed)
         elif kind == "response" and rec.get("purpose") == "start_game":
@@ -1310,6 +1337,8 @@ class ControllerSession:
             level = _as_level(state.get("f10"))  # the battery now: the gauge's first word comes minutes later
             if level is not None:
                 self._set_battery(level)
+            if isinstance(state.get("power_state"), int):  # on the battery or on its cable, as it connects
+                self._set_power_state(state["power_state"], via="controller_state")
             self.log(
                 "display_controller_state",
                 code=rpc.get("code"),
@@ -1317,6 +1346,7 @@ class ControllerSession:
                 n_fields=len(state),
                 headset=headset,
                 battery_percent=d["battery_percent"],
+                charge_state=d["charge_state"],
                 controller_state=state,
             )
             self._set_display_state("controller-state-received")
@@ -1350,6 +1380,7 @@ class ControllerSession:
             firmware=state.get("f16"),
             headset=d.get("headset"),
             battery_percent=d.get("battery_percent"),
+            charge_state=d.get("charge_state"),
         )
 
     def _on_battery(self, m: Any) -> None:
@@ -1377,9 +1408,23 @@ class ControllerSession:
         d["battery_percent"] = pct
         if changed:
             if self.rx.gamepads is not None:
-                self.rx.gamepads.battery(self.label, pct)
+                self.rx.gamepads.battery(self.label, pct, d["charge_state"])
             self.rx.live_changed()
         return changed
+
+    def _set_power_state(self, value: int, via: str) -> None:
+        """``ControllerToDisplay`` #11, or the same field of the controller's state: whether it runs on
+        its battery or charges (:data:`CHARGE_STATES`). The notification comes when that changes, the
+        state has it as the controller connects; a change is a ``controller_power`` record."""
+        d = self.session["display"]
+        if d["power_state"] == value:
+            return
+        d["power_state"] = value
+        d["charge_state"] = state = charge_state(value)
+        self.log("controller_power", charge_state=state, charging=is_charging(state), value=value, via=via)
+        if self.rx.gamepads is not None:
+            self.rx.gamepads.battery(self.label, d["battery_percent"], state)
+        self.rx.live_changed()
 
     def _on_audio_config(self, m: Any) -> None:
         """``ControllerToDisplay`` #4: the audio configuration changed, which means the headset moved.

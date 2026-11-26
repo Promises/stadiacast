@@ -82,7 +82,7 @@ SEQUENCE, TIMESTAMP = 7, 28
 #: The two touch points, whose first byte says with its top bit that no finger is there.
 TOUCH_POINTS, NO_FINGER = (33, 37), 0x80
 #: The battery: a level from 0 to 10 in the low half and how it is charged in the high half.
-STATUS, DISCHARGING, FULL = 53, 0x0, 0x2
+STATUS, DISCHARGING, CHARGING, FULL = 53, 0x0, 0x1, 0x2
 
 #: The report descriptor, written for what reads one. SDL and Steam take the pad for a gamepad by
 #: the collection it opens with. The kernel takes input report 1 only from a device that declares
@@ -200,15 +200,17 @@ def stick_byte(value: int, *, invert: bool = False) -> int:
     return max(0, min(255, round((value + 32768) * 255 / 65535)))
 
 
-def battery_byte(percent: int | None) -> int:
-    """The battery's byte: full for a level that is not known, or else the level in tenths, on
-    the battery (whether a controller is being charged is not known)."""
-    if percent is None:
+def battery_byte(percent: int | None, charge_state: str | None = None) -> int:
+    """The battery's byte: full for a level that is not known or a controller its cable has
+    charged, or else the level in tenths, charging or on the battery (``charge_state``, a name
+    of :data:`~stadiacast.controller.CHARGE_STATES`; on the battery when it is not known)."""
+    if percent is None or charge_state == "charged":
         return (FULL << 4) | 10
-    return (DISCHARGING << 4) | min(10, max(0, int(percent) // 10))
+    status = CHARGING if charge_state == "charging" else DISCHARGING
+    return (status << 4) | min(10, max(0, int(percent) // 10))
 
 
-def input_report(state: GamepadState, battery_percent: int | None = None) -> bytes:
+def input_report(state: GamepadState, battery_percent: int | None = None, charge_state: str | None = None) -> bytes:
     """Input report 1 for a state, as a DualSense on its cable sends it for the same controls,
     with nobody at its touchpad and sensors at rest. :func:`stamped` adds what every report has
     of its own."""
@@ -229,7 +231,7 @@ def input_report(state: GamepadState, battery_percent: int | None = None) -> byt
             data[index] |= mask
     for point in TOUCH_POINTS:
         data[point] = NO_FINGER
-    data[STATUS] = battery_byte(battery_percent)
+    data[STATUS] = battery_byte(battery_percent, charge_state)
     return bytes(data)
 
 
@@ -294,10 +296,12 @@ class DualSensePad(UhidPad):
     REFRESH = 0.008
     mac: bytes
     _battery: int | None
+    _charge_state: str | None
     _sequence: int
 
     def __init__(self, label: str, uniq: str | None = None) -> None:
         self._battery = None
+        self._charge_state = None
         self._sequence = 0
         super().__init__(label, uniq)
 
@@ -309,16 +313,17 @@ class DualSensePad(UhidPad):
         return DualSenseRequests(self.mac)
 
     def _encode(self, state: GamepadState) -> bytes:
-        return input_report(state, self._battery)
+        return input_report(state, self._battery, self._charge_state)
 
     def _stamp(self, report: bytes) -> bytes:
         self._sequence += 1
         return stamped(report, self._sequence, time.monotonic_ns() // 333)
 
-    def set_battery(self, percent: int | None) -> None:
-        """The controller's battery level, which the pad's next report carries."""
+    def set_battery(self, percent: int | None, charge_state: str | None = None) -> None:
+        """The controller's battery level and whether it charges, which the pad's next report carries."""
         with self._report_lock:
             self._battery = percent
+            self._charge_state = charge_state
             self._report = self._encode(self._state)
 
 

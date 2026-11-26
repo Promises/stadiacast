@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Whether a controller charges: the controller says where its power comes from as it connects
+  and whenever a cable goes in or out (`ControllerToDisplay` #11, which the receiver counted and
+  did not read). `/_status` and `/_input` show it as `charge_state` (`battery`, `charging`, or
+  `charged` for a third state that has not been seen yet) and `charging`, every change is a
+  `controller_power` record, and the virtual DualSense of `--gamepad dualsense` charges when
+  its controller does, where its battery was always discharging.
+
 ## [1.4.0] - 2026-11-25
 
 A virtual DualSense controller on Linux, for Steam with several controllers; virtual pads that

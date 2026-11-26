@@ -165,6 +165,7 @@ class FakeController:
         self._mic_ts = 0x1000
         self.headset_plugged = False  # GetControllerStateResponse.f4
         self.battery_level: float | None = 0.8  # GetControllerStateResponse.f10, a float's bits; None leaves it out
+        self.power_state: int | None = 1  # GetControllerStateResponse.power_state: 1 battery, 2 charging; None: absent
         self.serial_number = "FAKESERIAL0001"  # GetControllerStateResponse.f17
         self.start_game_requests: list[dict] = []  # DisplayToController #8 StartGame {ticket, key, number}
         self._start_game_held: int | None = None  # ticket whose reply waits for GAME_STARTED / GAME_STOPPED
@@ -256,6 +257,8 @@ class FakeController:
         cs.f4 = self.headset_plugged
         if self.battery_level is not None:
             (cs.f10,) = struct.unpack("<I", struct.pack("<f", self.battery_level))
+        if self.power_state is not None:
+            cs.power_state = self.power_state
         cs.f12, cs.f14, cs.f15 = "Google, Inc.", "GA00722-FAKE", "gotham_pvt_3"
         cs.f16, cs.f17 = "282115", self.serial_number
         cs.f20 = 1
@@ -608,6 +611,14 @@ class FakeController:
         """ControllerToDisplay #10: the charge level as a fraction (the gauge steps once per percent)."""
         msg = self.protos.ControllerToDisplay()
         msg.notification10.value = level
+        return self.send_notification(msg)
+
+    def send_power_state(self, value: int) -> bool:
+        """ControllerToDisplay #11: where the power comes from, sent when it changes (1 the battery,
+        2 charging: a cable went in). The state the controller answers with carries it too."""
+        self.power_state = value
+        msg = self.protos.ControllerToDisplay()
+        msg.power_state.value = value
         return self.send_notification(msg)
 
     def send_audio_config(self, mode: int, ip: str = "192.0.2.10", port: int = 9989) -> bool:
