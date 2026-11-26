@@ -117,6 +117,13 @@ class Config:
     rumble_refresh: float = 2.0  # re-send a sustained vibration this often (haptics watchdog: 5 s)
     rumble_dither: bool = False  # alternate refreshed levels by 1
 
+    # -- MQTT (the controllers as topics, with Home Assistant discovery; the mqtt extra) ------
+    mqtt: str = ""  # '' off | mqtt://HOST[:PORT] | mqtts://HOST[:PORT] (TLS)
+    mqtt_username: str | None = None
+    mqtt_password_file: str | None = None  # read at start: a password given as a flag would be in ps and the journal
+    mqtt_prefix: str = "stadiacast"  # PREFIX/controller/SERIAL/{state,availability}, PREFIX/receiver/HOST/status
+    mqtt_discovery_prefix: str = "homeassistant"  # Home Assistant's discovery prefix; '' publishes no discovery
+
     # -- misc ------------------------------------------------------------------------------
     proto_dir: str | None = None  # directory with the .descriptor files (None: the package's schemas/)
     log_dir: str | None = None  # None: captures/<stamp>

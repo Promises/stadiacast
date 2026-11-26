@@ -1,7 +1,7 @@
 # PyInstaller spec: the standalone executables attached to a release (make exe, .github/workflows/release.yml).
 #
-# Two one-file console programs: ``stadiacast`` (the receiver, with the audio and gamepad extras
-# when the platform has them) and ``stadiacast-provision`` (Wi-Fi provisioning over Bluetooth).
+# Two one-file console programs: ``stadiacast`` (the receiver, with the audio, gamepad and mqtt
+# extras when the platform has them) and ``stadiacast-provision`` (Wi-Fi provisioning over Bluetooth).
 # ffmpeg is not bundled: the audio sources find it on PATH.
 
 import importlib.util
@@ -18,7 +18,7 @@ datas = collect_data_files("stadiacast", includes=["schemas/*.descriptor", "sche
 hiddenimports = collect_submodules("stadiacast")  # the helpers are referenced by name only
 
 optional_datas, optional_libs = [], []
-for package in ("vgamepad", "pyaudiowpatch", "sounddevice"):
+for package in ("vgamepad", "pyaudiowpatch", "sounddevice", "aiomqtt"):
     # find_spec, not an import: importing vgamepad connects to the ViGEm bus and fails without the driver
     if importlib.util.find_spec(package) is None:
         continue

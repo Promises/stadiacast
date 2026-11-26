@@ -160,6 +160,8 @@ def test_the_power_state_comes_with_the_state_and_when_a_cable_goes_in_or_out(tm
                 ("charging", "notification"),
                 ("battery", "notification"),
             ]
+            snap = cs.snapshot()
+            assert (snap.charging, snap.connected, snap.serial, snap.firmware) == (False, True, "fake-device", "282115")
         finally:
             fc.close()
             await rx.stop()

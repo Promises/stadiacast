@@ -41,6 +41,8 @@ vibrates on request and plays sound on its headset jack.
 - 🎤 **The controller's microphone.** A microphone of your PC for a voice chat, all the time
   or while you hold the Assistant button, or recorded into files.
 - 👥 **Several controllers at once**, each one its own player.
+- 🏠 **Battery and charging in Home Assistant.** Every controller's battery level, whether it
+  charges and whether it is connected, published to an MQTT broker with discovery.
 
 <p align="center">
   <img alt="The controller talks to Stadiacast over Wi-Fi, and Stadiacast feeds your games as an Xbox 360 pad" src="https://raw.githubusercontent.com/jkfran/stadiacast/main/docs/images/flow.svg" width="680">
@@ -150,11 +152,12 @@ cd stadiacast
 uv sync --all-extras
 ```
 
-or with pip, `pip install -e ".[ble,passthrough,audio,gamepad]"`. An install from PyPI or
+or with pip, `pip install -e ".[ble,passthrough,audio,gamepad,mqtt]"`. An install from PyPI or
 from source has a third command, `stadiacast-show-input`. The `ble` extra is the Bluetooth
 provisioning, `audio` is the [headset audio](#headset-audio) capture and, on Windows and
 macOS, the [controller's microphone](#controller-microphone) as a device, `gamepad` is the
-[virtual gamepad](#virtual-gamepad-windows), and `passthrough` lets the receiver fetch the
+[virtual gamepad](#virtual-gamepad-windows), `mqtt` is the [MQTT bridge](#mqtt-and-home-assistant),
+and `passthrough` lets the receiver fetch the
 controller's configuration (`stadiaconfig`) from Google for it, which only happens when
 `clients3.google.com` is redirected to the receiver (not by default).
 `tools/start_receiver.sh` finds the virtualenv on its own.
@@ -423,6 +426,45 @@ SUBSYSTEM=="input", DEVPATH=="/devices/virtual/misc/uhid/0003:054C:0CE6.*", ATTR
 ```
 
 After either line, `sudo udevadm control --reload-rules`.
+
+## MQTT and Home Assistant
+
+`--mqtt` publishes every controller to an MQTT broker: its battery level, whether it charges,
+whether it is connected and whether a headset is plugged in. With Home Assistant's MQTT
+integration on the same broker, each controller becomes a device of its own, with the entities
+an automation needs for a "battery low" notice. It needs the `mqtt` extra
+(`pip install 'stadiacast[mqtt]'`; the executables include it):
+
+```sh
+stadiacast --preset live --dns-upstream 192.168.1.1 \
+    --mqtt mqtt://192.168.1.10 --mqtt-username stadiacast --mqtt-password-file /etc/stadiacast/mqtt-password
+```
+
+The password comes from a file, whose first line it is, never from the command line, where
+`ps` and the service manager's journal would show it; keep the file readable by the receiver's
+user alone. `mqtts://HOST[:PORT]` connects with TLS (port 8883 by default).
+
+| topic (retained) | what |
+|---|---|
+| `stadiacast/receiver/HOST/status` | `online` while the receiver runs; `offline` when it stops, and as its last will |
+| `stadiacast/controller/SERIAL/availability` | `online` while the controller is connected, `offline` otherwise |
+| `stadiacast/controller/SERIAL/state` | JSON: `battery_percent`, `charging`, `charge_state` (`battery`, `charging`, `charged`), `connected`, `headset`, `firmware`, `last_seen`, `controller` (`c0`, ...) and `serial` |
+
+A controller is known by the serial number on its back, so it keeps its topics and its device
+whatever order the controllers wake in. The state is published when something in it changes
+and once a minute. `--mqtt-prefix` changes the first segment of the topics.
+
+For Home Assistant the receiver publishes discovery configs under `homeassistant/`
+(`--mqtt-discovery-prefix` for another prefix, `off` for none): a device "Stadia Controller"
+with the last four characters of the serial for each controller, with a **Battery** sensor, a
+**Charging** and a **Connected** binary sensor, and a device for the receiver with an
+**Online** binary sensor. Battery and Charging are unavailable while their controller is not
+connected. `charged` is the controller's third power state, which has not been seen yet and is
+taken for a battery its cable has filled ([docs/protocol.md](docs/protocol.md#what-the-controller-reports-about-itself)).
+
+A broker that cannot be reached, refuses the login or goes away does not stop the receiver or
+the controllers: the receiver logs it (`mqtt_unavailable`) and tries again, after a pause that
+grows to a minute. `/_status` shows the bridge under `mqtt`.
 
 ## Development
 

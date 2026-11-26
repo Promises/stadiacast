@@ -14,6 +14,7 @@ import contextlib
 import math
 import struct
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from google.protobuf.message import DecodeError
@@ -54,6 +55,9 @@ MIC_TRIES = 4
 #: going in, back to 1 when it came out, with the gauge rising while it stayed 2. 3 is in the
 #: firmware's range and has not been seen: taken for a battery the cable has filled.
 CHARGE_STATES = {1: "battery", 2: "charging", 3: "charged"}
+#: Seconds without a word from a READY controller after which it counts as gone although it never
+#: closed its link (a flat battery, out of Wi-Fi range): it is heard from every 1.5 s when connected.
+CONNECTED_SILENCE = 10.0
 
 #: Placeholder identity of this display in the discovery responses (the firmware only checks presence).
 DISPLAY_ID = SERVER_NAME
@@ -96,6 +100,27 @@ def is_charging(state: str | None) -> bool | None:
     if state in ("battery", "charged"):
         return False
     return True if state == "charging" else None
+
+
+@dataclass(frozen=True)
+class ControllerSnapshot:
+    """One controller as the receiver knows it at a moment, for a program that follows the
+    controllers without reaching into their sessions (:meth:`Receiver.watch_controllers`)."""
+
+    label: str  # c0, c1, ...: a slot, which a later controller may take
+    serial: str | None  # what the controller is known by across boots and receivers
+    connected: bool  # the display link is READY and the controller was heard from lately
+    battery_percent: int | None
+    charge_state: str | None  # battery | charging | charged | unknown-N (CHARGE_STATES)
+    headset: bool | None
+    firmware: str | None
+    hardware: str | None
+    ip: str | None
+    last_seen: float  # when it was last heard from, as wall time (time.time())
+
+    @property
+    def charging(self) -> bool | None:
+        return is_charging(self.charge_state)
 
 
 def _fresh_display_session() -> dict[str, Any]:
@@ -225,6 +250,27 @@ class ControllerSession:
         """The post-DTLS milestone reached (one of :data:`DISPLAY_STATES`)."""
         return str(self.session["display"]["state"])
 
+    @property
+    def connected(self) -> bool:
+        """The display link is READY and the controller has not fallen silent (:data:`CONNECTED_SILENCE`)."""
+        return self.display_state in ("ready", "input") and time.monotonic() - self.last_seen < CONNECTED_SILENCE
+
+    def snapshot(self) -> ControllerSnapshot:
+        d = self.session["display"]
+        state = d.get("controller_state") or {}
+        return ControllerSnapshot(
+            label=self.label,
+            serial=self.serial,
+            connected=self.connected,
+            battery_percent=d["battery_percent"],
+            charge_state=d["charge_state"],
+            headset=d["headset"],
+            firmware=state.get("f16"),
+            hardware=state.get("f15"),
+            ip=self.ip,
+            last_seen=time.time() - (time.monotonic() - self.last_seen),
+        )
+
     def now(self) -> float:
         return self.rx.now()
 
@@ -318,6 +364,7 @@ class ControllerSession:
             "input_stats": dict(self.input.stats),
             "local_ice": self.endpoint.local_params(),
             "udp": [self.cfg.advertise_ip, self.endpoint.local_port],
+            "connected": self.connected,
             "battery_percent": self.session["display"]["battery_percent"],
             "charging": is_charging(self.session["display"]["charge_state"]),
             "charge_state": self.session["display"]["charge_state"],

@@ -423,6 +423,35 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         help="alternate refreshed motor levels by 1, in case an unchanged level does not re-arm the watchdog",
     )
 
+    g = ap.add_argument_group("MQTT (each controller's battery and link, with Home Assistant discovery)")
+    g.add_argument(
+        "--mqtt",
+        default="",
+        metavar="URL",
+        help="publish every controller to this broker, mqtt://HOST[:PORT] or mqtts://HOST[:PORT] for TLS "
+        "(needs the mqtt extra)",
+    )
+    g.add_argument("--mqtt-username", default=None, metavar="USER", help="the broker's user name")
+    g.add_argument(
+        "--mqtt-password-file",
+        default=None,
+        metavar="PATH",
+        help="a file whose first line is the broker's password (never a flag: it would show in ps and the journal)",
+    )
+    g.add_argument(
+        "--mqtt-prefix",
+        default="stadiacast",
+        metavar="PREFIX",
+        help="the topics' first segment: PREFIX/controller/SERIAL/state and /availability, "
+        "PREFIX/receiver/HOST/status (default stadiacast)",
+    )
+    g.add_argument(
+        "--mqtt-discovery-prefix",
+        default="homeassistant",
+        metavar="PREFIX",
+        help="Home Assistant's MQTT discovery prefix (default homeassistant); off publishes no discovery",
+    )
+
     g = ap.add_argument_group("files")
     g.add_argument("--proto-dir", default=None, help="directory with the .descriptor files (default: bundled)")
     g.add_argument(
@@ -451,6 +480,16 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         )
     if a.mic_pcm and not a.mic_record:
         ap.error("--mic-pcm decodes the recordings of --mic-record, which is not given")
+    mqtt_flags = (a.mqtt_username, a.mqtt_password_file)
+    if a.mqtt:
+        from stadiacast.mqtt import parse_broker_url  # stdlib only: the extra is needed when it connects
+
+        try:
+            parse_broker_url(a.mqtt)
+        except ValueError as e:
+            ap.error(f"--mqtt {e}")
+    elif any(flag is not None for flag in mqtt_flags):
+        ap.error("--mqtt-username and --mqtt-password-file are for --mqtt, which is not given")
     if not wire_id_valid(a.rpc_wire_id):
         ap.error(f"--rpc-wire-id {a.rpc_wire_id:#x}: the controller drops it (valid: 1..255, 0xfffe, 0xffff)")
     rpc_responses: dict[str, bytes] = {}
@@ -533,6 +572,11 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         game_rpc_reply=a.game_rpc_reply,
         rumble_refresh=a.rumble_refresh,
         rumble_dither=a.rumble_dither,
+        mqtt=a.mqtt,
+        mqtt_username=a.mqtt_username,
+        mqtt_password_file=a.mqtt_password_file,
+        mqtt_prefix=a.mqtt_prefix,
+        mqtt_discovery_prefix="" if a.mqtt_discovery_prefix == "off" else a.mqtt_discovery_prefix,
         proto_dir=a.proto_dir,
         log_dir=a.log_dir,
         preset=a.preset,

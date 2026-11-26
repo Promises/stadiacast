@@ -35,6 +35,7 @@ Receiver                                   one per process (receiver.py)
  ├── Protos                                the protobuf schemas, loaded once (protos.py)
  ├── EventLog                              server.jsonl + console echo (log.py)
  ├── VirtualGamepads                       --gamepad: one virtual pad per controller (virtual_gamepad.py)
+ ├── MqttBridge                            --mqtt: the controllers as MQTT topics, Home Assistant discovery (mqtt.py)
  ├── MicrophoneDevice                      --mic-device: the microphones as a device of this computer (micdevice.py)
  │    ├── Voice  c0, c1, ...               one controller's Opus, decoded by an ffmpeg of its own
  │    └── Output                           the device: made (Linux) or played into (Windows, macOS)
@@ -233,6 +234,24 @@ the kernel's driver, whose flags say whether it sets the motors or only lights. 
 level goes into every report: `VirtualGamepads.battery` hands it to the pad when it is made
 and when it changes.
 
+**`Receiver.watch_controllers`** is the way to follow the controllers from outside their
+sessions. A watcher is called with an event and a `ControllerSnapshot` (`controller.py`), a
+frozen record of what a controller is at that moment: its label and serial, whether it is
+`connected`, its battery and charge state, the headset, its firmware and when it was last heard
+from. The receiver looks at the controllers once a second and tells every watcher what changed
+since it last told it: `new`, `connected` / `disconnected`, `battery`, `power`, `headset`,
+`changed` and `gone`. A controller counts as connected while its link is READY and it was heard
+from in the last ten seconds, so one that fell silent without closing its link (a flat battery,
+out of range) is found too. A watcher that raises is logged and kept.
+
+**`MqttBridge`** (`mqtt.py`, `--mqtt`, the `mqtt` extra) is one such watcher. It keeps the latest
+snapshot of every controller by serial and publishes in a task of its own, through aiomqtt: the
+receiver's status with `offline` as its last will, a retained state and availability per
+controller on every change and once a minute, and Home Assistant's discovery configs once per
+connection. A broker that cannot be reached is tried again with a growing pause; nothing the
+bridge does waits on the event loop's other work, or makes it wait. It uses nothing of the
+receiver but `watch_controllers`, its log and its configuration.
+
 **`RtcEndpoint`** is one UDP socket and one peer. It demultiplexes datagrams (STUN / DTLS /
 RTP), runs the connectivity checks and keepalives, drives the DTLS handshake through pyOpenSSL
 memory BIOs, exports SRTP keys, and delivers application data (`raw_dtls` sessions) or decrypted
@@ -306,6 +325,7 @@ real controller the receiver runs with `--preset live` on ports 53/80/123/443, w
 | a new display RPC the controller sends | `ControllerSession._answer_request` |
 | a new message on the game session | `GameSession._on_app_data` / `_on_rpc` |
 | an output for the decoded input | consume `Receiver.wait_event()` / `publish_event()` events; `virtual_gamepad.py` is one |
+| an output for the controllers' state (battery, charging, link) | a watcher of `Receiver.watch_controllers()`; `mqtt.py` is one |
 | a new audio capture | a `CaptureDevice` and `BlockCapture` pair (`capture.py`; `loopback.py` is one), chosen in `Source.device` (`audio.py`) |
 | another way to make the microphone a device | an `Output` (`micdevice.py`), chosen in `open_output` |
 | a new helper process | a module under `helpers/` with a `main(argv)`, named in `HELPERS` (`helpers/__init__.py`), started by `Receiver._spawn_helper` |

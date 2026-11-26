@@ -23,7 +23,9 @@ import socket
 import sys
 import time
 import traceback
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs
 
 from google.protobuf import json_format
@@ -33,7 +35,7 @@ from stadiacast import SERVER_NAME, __version__
 from stadiacast.audio import ffmpeg_path, source_from_spec
 from stadiacast.certs import ensure_certificate, resolve_clock_pin
 from stadiacast.config import CLEARCUT_HOSTS, Config
-from stadiacast.controller import ControllerSession, is_charging
+from stadiacast.controller import ControllerSession, ControllerSnapshot, is_charging
 from stadiacast.errors import SetupError
 from stadiacast.helpers import DNS_SINK, SNTP_SERVER, helper_command
 from stadiacast.http_server import HttpRequest, HttpResponse, HttpServer
@@ -42,6 +44,9 @@ from stadiacast.micdevice import MicrophoneDevice, open_output
 from stadiacast.netutil import bind_hint, fetch_upstream, is_loopback, local_ip_towards
 from stadiacast.protos import Protos, decode_unknown, printable
 from stadiacast.virtual_gamepad import VirtualGamepads
+
+if TYPE_CHECKING:
+    from stadiacast.mqtt import MqttBridge
 
 #: Sessions kept at once; beyond this the least recently seen controller is forgotten.
 MAX_CONTROLLERS = 8
@@ -64,6 +69,41 @@ EVENTS_HEARTBEAT = 2.0
 EVENTS_MIN_GAP = 1 / 60
 
 RPC_PATH = re.compile(r"^/v1:([A-Za-z0-9_]+)$")
+#: Seconds between two looks at the controllers for :meth:`Receiver.watch_controllers`.
+WATCH_INTERVAL = 1.0
+
+#: What :meth:`Receiver.watch_controllers` calls: ``watcher(event, snapshot)``.
+ControllerWatcher = Callable[[str, ControllerSnapshot], None]
+
+
+@dataclass
+class _Watch:
+    """One watcher and the controllers as it was last told of them, by label."""
+
+    watcher: ControllerWatcher
+    told: dict[str, tuple[ControllerSession, ControllerSnapshot]] = field(default_factory=dict)
+
+
+def snapshot_events(before: ControllerSnapshot | None, after: ControllerSnapshot) -> list[str]:
+    """What happened to a controller between two snapshots, as :meth:`Receiver.watch_controllers`
+    names it: ``new`` the first time, then ``connected`` / ``disconnected``, ``battery``, ``power``
+    (whether it charges), ``headset``, and ``changed`` for the rest (its serial, firmware, address)."""
+    if before is None:
+        return ["new"]
+    events = []
+    if before.connected != after.connected:
+        events.append("connected" if after.connected else "disconnected")
+    for name, event in (("battery_percent", "battery"), ("charge_state", "power"), ("headset", "headset")):
+        if getattr(before, name) != getattr(after, name):
+            events.append(event)
+    if (before.serial, before.firmware, before.hardware, before.ip) != (
+        after.serial,
+        after.firmware,
+        after.hardware,
+        after.ip,
+    ):
+        events.append("changed")
+    return events
 
 
 def _tail(path: str, lines: int = 5) -> list[str]:
@@ -125,6 +165,7 @@ class Receiver:
         self.controllers: dict[str, ControllerSession] = {}  # label -> session, in creation order
         self.gamepads: VirtualGamepads | None = None  # --gamepad: a virtual pad per controller
         self.mic_device: MicrophoneDevice | None = None  # --mic-device: the microphones as a device of this computer
+        self.mqtt: MqttBridge | None = None  # --mqtt: the controllers published to a broker
         self._by_id: dict[str, ControllerSession] = {}  # device ids and serials
         self._by_ip: dict[str, ControllerSession] = {}  # latest controller seen from an address
         self._by_token: dict[str, ControllerSession] = {}  # display token -> session (GMsg attribution)
@@ -140,6 +181,8 @@ class Receiver:
         self._sntp_proc: asyncio.subprocess.Process | None = None
         self._helper_watchers: list[asyncio.Task[None]] = []
         self.event_streams: set[LiveStream] = set()  # the /_events clients
+        self._watches: list[_Watch] = []  # watch_controllers()
+        self._watch_task: asyncio.Task[None] | None = None
         #: Set by ``POST /_shutdown``; whoever runs the receiver waits for it, as for Ctrl-C.
         self.stop_requested = asyncio.Event()
         self.stopping = False
@@ -160,6 +203,11 @@ class Receiver:
             raise SetupError("--mic-pcm decodes the recordings with ffmpeg, and none was found on PATH")
         if self.cfg.mic_device is not None and ffmpeg_path() is None:
             raise SetupError("--mic-device decodes the microphone with ffmpeg, and none was found on PATH")
+        if self.cfg.mqtt and self.mqtt is None:  # its password file and the extra, said before anything is made
+            from stadiacast.mqtt import MqttBridge, MqttSettings
+
+            self.mqtt = MqttBridge(MqttSettings.from_config(self.cfg), self.log)
+            self.mqtt.check_available()
         ensure_certificate(self.cfg, self.log)
         if self.cfg.gamepad != "off" and self.gamepads is None:
             self.gamepads = VirtualGamepads.create(self.cfg, self.log, self)
@@ -193,6 +241,9 @@ class Receiver:
             await self._start_sntp()
         self.started = True
         self._stats_task = asyncio.get_running_loop().create_task(self._stats_loop())
+        self._watch_task = asyncio.get_running_loop().create_task(self._watch_loop())
+        if self.mqtt is not None:
+            self.mqtt.start(self)  # a broker that is not there is tried again in the background
         self.log(
             "ready",
             version=__version__,
@@ -250,9 +301,12 @@ class Receiver:
     async def stop(self) -> None:
         self.stopping = True
         self.live_changed()  # the /_events streams end here, before their listeners are waited for
-        if self._stats_task:
-            self._stats_task.cancel()
-            self._stats_task = None
+        if self.mqtt is not None:  # first, so the broker hears offline while the controllers are still known
+            await self.mqtt.stop()
+        for task in (self._stats_task, self._watch_task):
+            if task:
+                task.cancel()
+        self._stats_task = self._watch_task = None
         for ctl in list(self.controllers.values()):
             ctl.stop()
         await asyncio.gather(*(ctl.wait_microphone_closed() for ctl in self.controllers.values()))
@@ -992,6 +1046,55 @@ class Receiver:
         except asyncio.CancelledError:
             pass
 
+    def watch_controllers(self, watcher: ControllerWatcher) -> Callable[[], None]:
+        """Follow the controllers without reaching into their sessions: ``watcher(event, snapshot)``
+        is called on the event loop with a :class:`~stadiacast.controller.ControllerSnapshot` for
+        every controller the receiver knows, first with ``new`` and then whenever something in it
+        changes (the events of :func:`snapshot_events`), and with ``gone`` once its session has
+        been closed. The controllers are looked at every :data:`WATCH_INTERVAL` seconds, which also
+        finds a controller that fell silent without closing its link. A watcher that raises is
+        logged (``watcher_failed``) and called again with the next event. Returns the function
+        that ends the watch."""
+        watch = _Watch(watcher)
+        self._watches.append(watch)
+        if self.started:  # what is there now, at once rather than at the next look
+            self._tell_watchers([watch])
+
+        def unwatch() -> None:
+            if watch in self._watches:
+                self._watches.remove(watch)
+
+        return unwatch
+
+    async def _watch_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(WATCH_INTERVAL)
+                self._tell_watchers(self._watches)
+        except asyncio.CancelledError:
+            pass
+
+    def _tell_watchers(self, watches: list[_Watch]) -> None:
+        if not watches:
+            return
+        now = {ctl.label: (ctl, ctl.snapshot()) for ctl in self.controllers.values()}
+        for watch in list(watches):
+            for label, (ctl, before) in list(watch.told.items()):
+                if label not in now or now[label][0] is not ctl:  # closed, or its slot taken by another
+                    del watch.told[label]
+                    self._tell(watch, "gone", replace(before, connected=False))
+            for label, (ctl, snap) in now.items():
+                prior = watch.told.get(label)
+                watch.told[label] = (ctl, snap)
+                for event in snapshot_events(prior[1] if prior else None, snap):
+                    self._tell(watch, event, snap)
+
+    def _tell(self, watch: _Watch, event: str, snap: ControllerSnapshot) -> None:
+        try:
+            watch.watcher(event, snap)
+        except Exception as e:  # a watcher's fault stays the watcher's: the controllers go on
+            self.log("watcher_failed", controller=snap.label, watch_event=event, error=f"{type(e).__name__}: {e}")
+
     def live_changed(self) -> None:
         """Something the live state shows has changed: every ``/_events`` stream sends it."""
         for stream in self.event_streams:
@@ -1003,8 +1106,8 @@ class Receiver:
         The short version of ``/_status``, which is everything the receiver knows; ``/_events``
         sends it whenever it changes.  Per controller: ``display_state`` (``ready`` or ``input``
         once the link is up), ``ip``, ``last_seen_s`` (seconds since anything came from it; a
-        connected controller is heard from every 1.5 s), ``battery_percent``, ``charging`` and
-        ``charge_state``, ``headset``,
+        connected controller is heard from every 1.5 s), ``connected``, ``battery_percent``,
+        ``charging`` and ``charge_state``, ``headset``,
         ``microphone`` (whether it was asked for its microphone), its virtual ``gamepad`` as in
         ``/_status``, and ``input``: the latest report with the held buttons by name and
         ``age_s``, or ``None`` when this boot has sent none.
@@ -1032,6 +1135,7 @@ class Receiver:
                 "display_state": ctl.display_state,
                 "ip": ctl.ip,
                 "last_seen_s": round(now - ctl.last_seen, 1),
+                "connected": ctl.connected,
                 "battery_percent": display["battery_percent"],
                 "charging": is_charging(display["charge_state"]),
                 "charge_state": display["charge_state"],
@@ -1050,6 +1154,7 @@ class Receiver:
             "advertise_ip": self.cfg.advertise_ip,
             "gamepads": self.gamepads.status() if self.gamepads is not None else None,
             "mic_device": self.mic_device.state() if self.mic_device is not None else None,
+            "mqtt": self.mqtt.state() if self.mqtt is not None else None,
             "event_counts": self.log.counts,
             "log_dir": self.cfg.log_dir,
         }

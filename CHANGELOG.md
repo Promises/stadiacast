@@ -13,6 +13,19 @@ All notable changes to this project are documented here. The format follows
   `charged` for a third state that has not been seen yet) and `charging`, every change is a
   `controller_power` record, and the virtual DualSense of `--gamepad dualsense` charges when
   its controller does, where its battery was always discharging.
+- `--mqtt mqtt://HOST[:PORT]` publishes every controller to an MQTT broker, keyed by its serial
+  number: its battery level, whether it charges, whether it is connected and whether a headset
+  is plugged in, as retained JSON, with an availability topic per controller and the receiver's
+  status as its last will. Home Assistant discovery makes a device of each controller with a
+  battery sensor and charging and connected binary sensors (`--mqtt-discovery-prefix`, `off`
+  for none). The password comes from `--mqtt-password-file`, never from the command line. A
+  broker that is not there is tried again in the background; the controllers never wait for
+  it. It takes the new `mqtt` extra (aiomqtt).
+- `/_status` and `/_input` say whether each controller is `connected`: its link is READY and it
+  was heard from in the last ten seconds.
+- `Receiver.watch_controllers()`: a program that runs the receiver can follow the controllers
+  through snapshots and events (connected, disconnected, battery, power, ...) without reaching
+  into their sessions. The MQTT bridge is built on it.
 
 ## [1.4.0] - 2026-11-25
 
