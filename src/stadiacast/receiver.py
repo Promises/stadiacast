@@ -819,7 +819,10 @@ class Receiver:
             with open(mode[5:], "rb") as fh:
                 return HttpResponse(200, fh.read(), "application/json", handler="stadiaconfig(file)")
         if mode.startswith("json:"):
-            return HttpResponse(200, mode[5:].encode(), "application/json", handler="stadiaconfig(json)")
+            # The real server's body starts with the ")]}'" XSSI prefix; the controller's parser
+            # looks for it and, on an older firmware (169429), falls back to "properties cannot be
+            # found" when it is missing even if the JSON after it is otherwise well-formed.
+            return HttpResponse(200, b")]}'\n" + mode[5:].encode(), "application/json", handler="stadiaconfig(json)")
         upstream = f"https://clients3.google.com{req.path}" + (f"?{req.query}" if req.query else "")
         status, ctype, body, err = await fetch_upstream(upstream, self.cfg.advertise_ip)
         if status:
