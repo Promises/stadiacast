@@ -65,7 +65,9 @@ VIAS = ("code", "combo", "command", "seat_offline", "disconnect")
 #: A rumble pattern: steps of (left motor, right motor, milliseconds on, milliseconds off after).
 #: The left motor is the large one and the right the small one, as XInput has them.
 Pattern = tuple[tuple[int, int, int, int], ...]
-TICK: Pattern = ((0, 32768, 40, 0),)  # a code button registered: light, small motor
+# A code button registered: short and crisp, mostly the small motor. 40 ms at half strength on the
+# small motor alone could not be felt on a real pad over Wi-Fi.
+TICK: Pattern = ((24000, 65535, 90, 0),)
 ACCEPTED: Pattern = ((65535, 65535, 120, 80), (65535, 65535, 120, 0))  # joined: two short strong pulses
 LEFT_PULSE: Pattern = ((65535, 0, 400, 0),)  # left: one long pulse, large motor
 

@@ -462,7 +462,7 @@ def test_each_code_press_ticks_a_join_pulses_twice_and_a_leave_once() -> None:
         h.send("c0", 0)
         await asyncio.sleep(0.01)
         tick = TICK[0]
-        assert game.rumbles == [(tick[0], tick[1], tick[2])] == [(0, 32768, 40)]  # light, small motor
+        assert game.rumbles == [(tick[0], tick[1], tick[2])] == [(24000, 65535, 90)]  # crisp, mostly small motor
 
         game.rumbles.clear()
         h.tap("c0", *code[1:])  # the last press joins: its tick is replaced by the accepted pattern
@@ -731,7 +731,7 @@ def test_a_controller_gets_its_pad_only_after_its_code_and_feels_every_step(tmp_
 
             code = rx.lobby.codes["seat0"]
             fc.send_input_rpc(buttons=BUTTON_OF[code[0]])
-            await wait_for(lambda: motors and motors[0] == (0, 32768))  # the tick, with no pad there
+            await wait_for(lambda: motors and motors[0] == (24000, 65535))  # the tick, with no pad there
             await wait_for(lambda: motors[-1] == (0, 0))  # and its end
             fc.send_input_rpc(buttons=0)
             for symbol in code[1:]:
