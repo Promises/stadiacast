@@ -54,6 +54,10 @@ CODE_WINDOW = 5.0
 #: button: held, it powers the controller off.
 LEAVE_COMBO = int(Button.ASSISTANT | Button.CAPTURE)
 LEAVE_HOLD = 2.0
+#: Assistant + Capture let go within this many seconds is a tap: a joined controller that taps
+#: them hides the prompts of the controllers waiting at that moment on its seat's screen (the
+#: ``dismissed`` event); held for :data:`LEAVE_HOLD` they take it out of its seat.
+DISMISS_TAP_MAX = 0.6
 #: Seconds a seat may be offline before its controllers go back to waiting: Steam and its plugin
 #: restart in less.
 SEAT_GRACE = 30.0
@@ -144,6 +148,7 @@ class LobbyPad:
     seat: str | None = None
     buttons: int = 0  # the buttons held in its latest report, for the press edges
     leave_timer: asyncio.TimerHandle | None = None  # Assistant + Capture are held: when that is long enough
+    combo_since: float | None = None  # when Assistant + Capture were both pressed, while they are
     feedback: asyncio.Task[None] | None = None  # the rumble pattern that plays
 
 
@@ -289,6 +294,7 @@ class Lobby:
         pad = self._pads[label]
         pad.state, pad.seat = JOINED, seat
         pad.ring.clear()
+        pad.combo_since = None
         self.log("lobby_joined", controller=label, name=self.name_of(label), seat=seat, via=via)
         self._play(pad, ACCEPTED)
         self._event("joined", label, seat, via)
@@ -313,13 +319,32 @@ class Lobby:
 
     def _follow_combo(self, pad: LobbyPad, buttons: int) -> None:
         held = buttons & LEAVE_COMBO == LEAVE_COMBO
-        if held and pad.leave_timer is None:
+        if held and pad.leave_timer is None and pad.combo_since is None:
+            pad.combo_since = self._clock()
             pad.leave_timer = asyncio.get_running_loop().call_later(self.leave_hold, self._combo_held, pad)
         elif not held:
+            tapped = (
+                pad.leave_timer is not None
+                and pad.combo_since is not None
+                and self._clock() - pad.combo_since <= DISMISS_TAP_MAX
+            )
+            pad.combo_since = None
             self._cancel_leave(pad)
+            if tapped:
+                self._dismiss(pad)
+
+    def _dismiss(self, pad: LobbyPad) -> None:
+        """A joined controller tapped Assistant + Capture: its seat's screen hides the prompts of
+        the controllers that wait now. It is the screen's business; nothing changes in the lobby."""
+        if pad.state != JOINED or not self._waiting():
+            return
+        self.log("lobby_dismissed", controller=pad.label, name=self.name_of(pad.label), seat=pad.seat)
+        self._play(pad, TICK)
+        self._event("dismissed", pad.label, pad.seat, "tap")
 
     def _combo_held(self, pad: LobbyPad) -> None:
         pad.leave_timer = None
+        pad.combo_since = None
         if self._pads.get(pad.label) is pad and pad.state == JOINED:
             self.leave(pad.label, "combo")
 

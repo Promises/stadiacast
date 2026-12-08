@@ -313,6 +313,43 @@ def test_holding_assistant_and_capture_for_two_seconds_leaves_the_seat() -> None
     run(body)
 
 
+def test_a_joined_controller_tapping_assistant_and_capture_dismisses_the_waiting_prompts() -> None:
+    async def body() -> None:
+        h = Harness(leave_hold=0.3)
+        h.lobby.seat_presence("seat0", {"online": True})
+        h.lobby.arrive("c0")
+        h.enter("c0", "seat0")
+        combo = int(Button.ASSISTANT | Button.CAPTURE)
+
+        h.send("c0", combo)  # nobody waits: a tap says nothing
+        h.send("c0", 0)
+        assert not [e for e in h.events if e["event"] == "dismissed"]
+
+        h.lobby.arrive("c1")  # c1 waits now
+        h.send("c0", combo)
+        await asyncio.sleep(0.05)
+        h.send("c0", 0)  # a tap
+        assert h.events[-1] == {
+            "v": 1,
+            "event": "dismissed",
+            "controller": "c0",
+            "name": "c0",
+            "seat": "seat0",
+            "via": "tap",
+        }
+        assert h.lobby.admitted("c0") and h.pads()[1]["state"] == "waiting"  # nothing else changes
+        await asyncio.sleep(0.35)
+        assert h.lobby.admitted("c0")  # the tap's hold timer was cancelled
+
+        h.send("c0", combo)  # and a hold still leaves, without a dismissed on the way
+        await asyncio.sleep(0.35)
+        assert not h.lobby.admitted("c0") and h.events[-1]["event"] == "left"
+        h.send("c0", 0)
+        assert h.events[-1]["event"] == "left"
+
+    run(body)
+
+
 def test_a_seat_offline_for_its_grace_sends_its_controllers_back_to_waiting() -> None:
     async def body() -> None:
         h = Harness(seat_grace=0.1)
