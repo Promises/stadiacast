@@ -466,6 +466,38 @@ A broker that cannot be reached, refuses the login or goes away does not stop th
 the controllers: the receiver logs it (`mqtt_unavailable`) and tries again, after a pause that
 grows to a minute. `/_status` shows the bridge under `mqtt`.
 
+### Pad lobby
+
+`--lobby` (with `--mqtt` and `--gamepad`) holds a controller back until someone at a screen lets
+it in: a controller whose link is READY gets no virtual pad, and its input goes nowhere, until a
+four-button code (d-pad and A/B/X/Y) is entered on it. Every seat that is online has its own
+code, which the seat shows; entering it joins the controller to that seat, and only then is its
+virtual pad made. Holding **Assistant + Capture** together for two seconds lets go of the pad and
+puts the controller back to waiting (not the Stadia button: held, it powers the controller off).
+The controller feels each step: a light tick for every code press, two short pulses when it
+joins, one long pulse when it leaves.
+
+```sh
+stadiacast --preset live --gamepad uhid --mqtt mqtt://192.168.1.10 ... \
+    --lobby --controller-name 99090YCAC58XFK=Henning
+```
+
+| topic | who | what |
+|---|---|---|
+| `steambox/seat/SEAT` (retained) | each seat | `{"v": 1, "seat": "seat0", "online": true, "name": "TV", ...}`; a seat offline (or with no presence) for 30 s sends its controllers back to waiting |
+| `stadiacast/lobby` (retained) | the receiver | `{"v": 1, "online": true, "pads": [{"controller", "serial", "name", "state": "waiting"/"joined", "seat"}], "codes": {"seat0": ["up", "up", "x", "b"]}, "ts"}`; `codes` only while a controller waits, new whenever one starts waiting or joins |
+| `stadiacast/lobby/event` | the receiver | `{"v": 1, "event": "joined"/"left", "controller", "name", "seat", "via"}`, `via` one of `code`, `combo`, `command`, `seat_offline`, `disconnect` |
+| `stadiacast/lobby/set` | anyone | `{"controller": "c0", "action": "join", "seat": "seat0"}` or `{"controller": "c0", "action": "leave"}`; `controller` is the label or the serial, a retained command is ignored |
+
+The code counts the last four presses of the code buttons within five seconds, so a wrong press
+needs no reset. `--controller-name SERIAL=NAME` (repeatable) gives the `name` the seats show. The
+lobby has an MQTT connection of its own (client id `stadiacast-HOST-lobby`) whose last will, and
+the receiver's goodbye when it stops, is `{"v": 1, "pads": [], "codes": {}, "ts": null, "online":
+false}`: a receiver that is gone never leaves a code on a screen. The rumble goes through the game
+session, which `--gamepad` starts at READY, so a controller feels its presses about a second after
+it connects. With `--mic ptt` the Assistant button of the combo also opens the microphone while
+held. `/_status` shows the lobby under `lobby`, and a pad's seat under `gamepads`.
+
 ## Development
 
 ```sh

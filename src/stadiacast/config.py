@@ -124,6 +124,10 @@ class Config:
     mqtt_prefix: str = "stadiacast"  # PREFIX/controller/SERIAL/{state,availability}, PREFIX/receiver/HOST/status
     mqtt_discovery_prefix: str = "homeassistant"  # Home Assistant's discovery prefix; '' publishes no discovery
 
+    # -- the pad lobby (needs mqtt and a gamepad): a virtual pad only for a controller that joined a seat --
+    lobby: bool = False  # PREFIX/lobby state and events, PREFIX/lobby/set commands, steambox/seat/+ presence
+    controller_names: dict[str, str] = field(default_factory=dict)  # serial -> the name the lobby shows
+
     # -- misc ------------------------------------------------------------------------------
     proto_dir: str | None = None  # directory with the .descriptor files (None: the package's schemas/)
     log_dir: str | None = None  # None: captures/<stamp>

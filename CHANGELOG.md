@@ -26,6 +26,13 @@ All notable changes to this project are documented here. The format follows
 - `Receiver.watch_controllers()`: a program that runs the receiver can follow the controllers
   through snapshots and events (connected, disconnected, battery, power, ...) without reaching
   into their sessions. The MQTT bridge is built on it.
+- `--lobby` (with `--mqtt` and `--gamepad`): a controller gets its virtual pad only once a
+  four-button code that a seat shows is entered on it, which joins it to that seat; holding
+  Assistant + Capture for two seconds lets go of the pad again. Seats say they are there on
+  `steambox/seat/SEAT`; the receiver publishes the lobby (`stadiacast/lobby`, retained, cleared
+  by a last will of its own connection) and its joins and leaves (`stadiacast/lobby/event`), and
+  takes `join` / `leave` commands on `stadiacast/lobby/set`. The controller feels each code press,
+  the join and the leave on its motors. `--controller-name SERIAL=NAME` names a controller.
 
 ## [1.4.0] - 2026-11-25
 

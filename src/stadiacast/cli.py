@@ -452,6 +452,23 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         help="Home Assistant's MQTT discovery prefix (default homeassistant); off publishes no discovery",
     )
 
+    g = ap.add_argument_group("pad lobby (a virtual pad only for a controller that joined a seat)")
+    g.add_argument(
+        "--lobby",
+        action="store_true",
+        help="a controller gets its virtual pad only once a code a seat shows was entered on it: the seats "
+        "say they are there on steambox/seat/SEAT, the receiver publishes PREFIX/lobby and PREFIX/lobby/event "
+        "and takes commands on PREFIX/lobby/set; hold Assistant + Capture for 2 s to leave (needs --mqtt and "
+        "--gamepad)",
+    )
+    g.add_argument(
+        "--controller-name",
+        action="append",
+        default=[],
+        metavar="SERIAL=NAME",
+        help="the name the lobby shows for the controller with this serial number (repeatable)",
+    )
+
     g = ap.add_argument_group("files")
     g.add_argument("--proto-dir", default=None, help="directory with the .descriptor files (default: bundled)")
     g.add_argument(
@@ -490,6 +507,18 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
             ap.error(f"--mqtt {e}")
     elif any(flag is not None for flag in mqtt_flags):
         ap.error("--mqtt-username and --mqtt-password-file are for --mqtt, which is not given")
+    if a.lobby and not a.mqtt:
+        ap.error("--lobby takes its seats and publishes its codes over MQTT: add --mqtt")
+    if a.lobby and a.gamepad == "off":
+        ap.error("--lobby decides which controllers get a virtual pad: add --gamepad")
+    if a.controller_name and not a.lobby:
+        ap.error("--controller-name names the controllers in --lobby, which is not given")
+    controller_names: dict[str, str] = {}
+    for item in a.controller_name:
+        serial, _, name = item.partition("=")
+        if not serial.strip() or not name.strip():
+            ap.error(f"--controller-name {item!r}: give it as SERIAL=NAME")
+        controller_names[serial.strip()] = name.strip()
     if not wire_id_valid(a.rpc_wire_id):
         ap.error(f"--rpc-wire-id {a.rpc_wire_id:#x}: the controller drops it (valid: 1..255, 0xfffe, 0xffff)")
     rpc_responses: dict[str, bytes] = {}
@@ -577,6 +606,8 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         mqtt_password_file=a.mqtt_password_file,
         mqtt_prefix=a.mqtt_prefix,
         mqtt_discovery_prefix="" if a.mqtt_discovery_prefix == "off" else a.mqtt_discovery_prefix,
+        lobby=a.lobby,
+        controller_names=controller_names,
         proto_dir=a.proto_dir,
         log_dir=a.log_dir,
         preset=a.preset,

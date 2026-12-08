@@ -36,6 +36,7 @@ Receiver                                   one per process (receiver.py)
  ├── EventLog                              server.jsonl + console echo (log.py)
  ├── VirtualGamepads                       --gamepad: one virtual pad per controller (virtual_gamepad.py)
  ├── MqttBridge                            --mqtt: the controllers as MQTT topics, Home Assistant discovery (mqtt.py)
+ ├── Lobby, LobbyBridge                    --lobby: a virtual pad only for a controller that joined a seat (lobby.py, mqtt.py)
  ├── MicrophoneDevice                      --mic-device: the microphones as a device of this computer (micdevice.py)
  │    ├── Voice  c0, c1, ...               one controller's Opus, decoded by an ffmpeg of its own
  │    └── Output                           the device: made (Linux) or played into (Windows, macOS)
@@ -251,6 +252,16 @@ controller on every change and once a minute, and Home Assistant's discovery con
 connection. A broker that cannot be reached is tried again with a growing pause; nothing the
 bridge does waits on the event loop's other work, or makes it wait. It uses nothing of the
 receiver but `watch_controllers`, its log and its configuration.
+
+**`Lobby`** (`lobby.py`, `--lobby`) sits between the decoded input and `VirtualGamepads`.
+`VirtualGamepads.prepare` (READY) and `on_event` tell it a controller is there, and it answers
+whether the controller has joined a seat: until it has, no pad is made and its reports go to
+the lobby alone, which reads the press edges of the d-pad and face buttons as a code. A join
+calls `VirtualGamepads.admit`, a leave `dismiss`; `release` (a reboot, a stop) and a
+`disconnected` watch event take the controller out of the lobby. Its rumble patterns are timed
+rumbles on the controller's game session (`GameSession.set_rumble`), which `--gamepad` starts at
+READY with or without a pad. **`LobbyBridge`** (`mqtt.py`) carries it over a second MQTT
+connection, because a connection has one last will and the lobby's retained state needs its own.
 
 **`RtcEndpoint`** is one UDP socket and one peer. It demultiplexes datagrams (STUN / DTLS /
 RTP), runs the connectivity checks and keepalives, drives the DTLS handshake through pyOpenSSL

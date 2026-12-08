@@ -11,7 +11,9 @@ only by its own reports.
 A pad is there for as long as its controller is: it is made when the controller's link is READY
 and removed when the controller goes away, as a wireless pad is when it is switched off. One that
 cannot be created shows its error in ``/_status`` and is tried again when the controller boots
-again.
+again. With ``--lobby`` a controller has its pad only while it has joined a seat
+(:mod:`stadiacast.lobby`): the pad is made when it joins and removed when it leaves, and the
+input of a controller that waits goes to the lobby alone.
 
 ``--gamepad ojd`` is the same on macOS, where the pad is a feed process of the OpenJoystickDriver
 app (:mod:`stadiacast.ojd_gamepad`).
@@ -53,6 +55,7 @@ from stadiacast.uinput_gamepad import UinputPad, check_available
 if TYPE_CHECKING:
     from stadiacast.config import Config
     from stadiacast.controller import ControllerSession
+    from stadiacast.lobby import Lobby
     from stadiacast.receiver import Receiver
 
 #: XInput ``wButtons`` bit -> ``vgamepad.XUSB_BUTTON`` name, 1:1 with the mask. Bits 12..15 carry
@@ -293,6 +296,10 @@ class VirtualGamepads:
         self._rumbles: dict[str, int] = {}
         self._failed: dict[str, str] = {}  # label -> why its pad could not be created, until release()
         self._dz = (XINPUT_LEFT_DEADZONE, XINPUT_RIGHT_DEADZONE) if cfg.gamepad_deadzone else (0, 0)
+        #: --lobby: a controller gets its pad only once it joined a seat (:meth:`admit`); until then
+        #: its input goes to the lobby. None: every controller has its pad, as without the lobby.
+        self.lobby: Lobby | None = None
+        self.seats: dict[str, str] = {}  # label -> the seat its controller joined, while it has
 
     @classmethod
     def create(cls, cfg: Config, log: Callable[..., Any], rx: Receiver) -> VirtualGamepads:
@@ -344,8 +351,24 @@ class VirtualGamepads:
         is switched on, and the first press does not wait for a pad that takes seconds to make."""
         if self._closed or not label:
             return
+        if self.lobby is not None:
+            self.lobby.arrive(label)  # it waits for a seat: no pad yet
+            if not self.lobby.admitted(label):
+                return
         self._wanted.add(label)
         self._start(label)
+
+    def admit(self, label: str, seat: str) -> None:
+        """--lobby: the controller joined ``seat``; make its pad now."""
+        if self._closed or not label:
+            return
+        self.seats[label] = seat
+        self._wanted.add(label)
+        self._start(label)
+
+    def dismiss(self, label: str) -> None:
+        """--lobby: the controller left its seat; its pad goes, and its controller stays."""
+        self._drop(label)
 
     def _start(self, label: str) -> None:
         """Begin making the pad of ``label``, unless it has one, is getting one or was refused one."""
@@ -365,6 +388,14 @@ class VirtualGamepads:
         reports carry ``axes``; the game session's keyboard, mouse and feedback events do not.
         """
         label = str(ev.get("controller") or "")
+        if (
+            self.lobby is not None
+            and not self._closed
+            and label
+            and "axes" in ev
+            and not self.lobby.on_input(label, GamepadState.from_event(ev))
+        ):
+            return  # a controller that waits for a seat: its presses are the code it enters
         if self._closed or not label or label in self._failed or "axes" not in ev:
             return
         state = GamepadState.from_event(ev)
@@ -488,6 +519,8 @@ class VirtualGamepads:
             created["device"] = getattr(pad, "device", None)
         if self.kind in ("uhid", "dualsense"):
             created["uniq"] = getattr(pad, "uniq", None)
+        if self.lobby is not None:
+            created["seat"] = self.seats.get(label)
         self.log("gamepad_created", controller=label, **created)
         self.rx.live_changed()
         for state in self._pending.pop(label, ()):
@@ -498,6 +531,8 @@ class VirtualGamepads:
     # ---- rumble ----------------------------------------------------------------------
     def _rumble(self, label: str, large: int, small: int) -> None:
         """The game's motor levels, from ViGEm's thread via the loop: to the controller's game session."""
+        if self.lobby is not None and not self.lobby.game_rumble(label, large, small):
+            return  # the lobby's pattern plays; a game's stop does not cut it short
         ctl = self.rx.controllers.get(label)
         if ctl is None:
             return
@@ -516,8 +551,15 @@ class VirtualGamepads:
         """Remove the controller's pad: it rebooted or went away.
 
         A pad that could not be created is forgotten too, so the controller's next boot tries
-        again: rebooting the controller is how a user retries a pad that was refused.
+        again: rebooting the controller is how a user retries a pad that was refused. With the
+        lobby, the controller leaves it (and its seat).
         """
+        self._drop(label)
+        if self.lobby is not None:
+            self.lobby.depart(label)
+
+    def _drop(self, label: str) -> None:
+        self.seats.pop(label, None)
         self._generation[label] = self._generation.get(label, 0) + 1
         self._wanted.discard(label)
         pad = self._pads.pop(label, None)
@@ -592,6 +634,9 @@ class VirtualGamepads:
                     value.update(device=getattr(self._pads[label], "device", None))
                     if self.kind in ("uhid", "dualsense"):
                         value.update(uniq=getattr(self._pads[label], "uniq", None))
+        if self.lobby is not None:
+            for label in self._pads:
+                out[label].update(seat=self.seats.get(label))
         return out
 
 

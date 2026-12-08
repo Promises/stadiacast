@@ -163,7 +163,8 @@ serial number, or the address made from it. Each controller also says whether it
 `connected` (its link READY and heard from in the last ten seconds) and whether it charges:
 `charge_state` is `battery`, `charging` or `charged` (or `null` until it said), and `charging`
 the same as true or false. With `--mqtt` the bridge's state is under `mqtt`: the `broker`,
-whether it is `connected`, the messages `published` and the last `error`. `-v` echoes the bulky
+whether it is `connected`, the messages `published` and the last `error`; with `--lobby` the
+lobby is under `lobby` (its pads, codes and seats) and each pad names its `seat`. `-v` echoes the bulky
 log fields (request bodies, decoded protobufs) to the console too.
 
 `GET /_input` is the short version, for a program that shows or uses what the controllers do:
@@ -280,6 +281,10 @@ Events worth knowing when something does not work:
 | `controller_power` | the controller went on its cable or off it (`charge_state`, `charging`; `value` is the raw power state, `via` says whether its state or a notification said it) |
 | `mqtt_connected`, `mqtt_unavailable` | `--mqtt`: the broker took the connection, or could not be reached, refused it or dropped it (`error`); it is tried again after `retry_s`, which grows to a minute |
 | `mqtt_offline` | `--mqtt`: the receiver stops and has told the broker that it and its controllers are offline |
+| `lobby_waiting`, `lobby_joined`, `lobby_left`, `lobby_gone` | `--lobby`: a controller waits for a seat, joined one or left it (`seat`, `via`), or went away |
+| `lobby_seat`, `lobby_seat_back` | `--lobby`: a seat came or went (`online`), or came back within its 30 s grace |
+| `lobby_command_refused` | `--lobby`: a command on `PREFIX/lobby/set` was not carried out (`reason`: an offline or unknown seat, no such controller, a retained command, ...) |
+| `lobby_mqtt_connected`, `lobby_mqtt_unavailable`, `lobby_mqtt_offline` | `--lobby`: its own MQTT connection, as for `mqtt_*` |
 | `watcher_failed` | a program following the controllers (`watch_controllers`) raised on an event; it is called again with the next |
 | `controller_audio_config` | the headset was plugged in or pulled (`headset`) |
 | `port_busy` | port 80 or 8008 is held by another program; the receiver goes on without it, 443 is the only port the controller needs |

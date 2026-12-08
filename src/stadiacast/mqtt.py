@@ -12,6 +12,9 @@ The bridge follows the controllers through :meth:`Receiver.watch_controllers` al
 a task of its own: a broker that cannot be reached, refuses the login or goes away is logged and
 tried again with a growing pause, and the controllers never wait for it. aiomqtt is imported only
 when the bridge starts, so the rest of the module needs no extra.
+
+With ``--lobby``, :class:`LobbyBridge` carries the pad lobby (:mod:`stadiacast.lobby`) on a
+connection of its own, whose last will clears the lobby's retained state.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import re
 import socket
 import ssl
 import time
+from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -31,9 +35,11 @@ from urllib.parse import urlsplit
 from stadiacast import __version__
 from stadiacast.controller import ControllerSnapshot
 from stadiacast.errors import SetupError
+from stadiacast.lobby import OFFLINE_STATE
 
 if TYPE_CHECKING:
     from stadiacast.config import Config
+    from stadiacast.lobby import Lobby
     from stadiacast.log import EventLog
     from stadiacast.receiver import Receiver
 
@@ -410,21 +416,206 @@ class MqttBridge:
         self.published += 1
 
 
-def _aiomqtt_client_factory() -> Any:
-    """How the bridge makes a client: aiomqtt's, with the receiver's last will."""
+#: Where each seat of the Steam box says whether it is there: ``steambox/seat/<seat_id>``, retained,
+#: published by the seat's own plugin. Not under ``--mqtt-prefix``: the seats are not the receiver's.
+SEAT_TOPIC = "steambox/seat"
+#: How many lobby events wait for the broker at most; they are news only while it is there.
+LOBBY_EVENTS_KEPT = 32
+
+
+class LobbyBridge:
+    """The pad lobby (:class:`~stadiacast.lobby.Lobby`) over MQTT: it hears the seats' presence and
+    the commands, and publishes the lobby's retained state and its events.
+
+    It has a connection of its own, next to :class:`MqttBridge`'s: a connection has one last will,
+    that one says the receiver is offline, and the lobby's state needs its own. A receiver that
+    dies would otherwise leave a retained state behind with a code that a seat goes on showing.
+    """
+
+    def __init__(self, settings: MqttSettings, log: EventLog, lobby: Lobby, client_factory: Any = None) -> None:
+        self.settings = settings
+        self.log = log
+        self.lobby = lobby
+        self._client_factory = client_factory  # tests hand in a fake client; None is aiomqtt's
+        self._dirty = True
+        self._events: deque[dict[str, Any]] = deque(maxlen=LOBBY_EVENTS_KEPT)
+        self._wake = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self.connected = False
+        self.published = 0
+        self.received = 0
+        self.error: str | None = None
+        lobby.on_change = self._on_change
+        lobby.on_event = self._on_event
+
+    @property
+    def state_topic(self) -> str:
+        return f"{self.settings.prefix}/lobby"
+
+    @property
+    def event_topic(self) -> str:
+        return f"{self.settings.prefix}/lobby/event"
+
+    @property
+    def command_topic(self) -> str:
+        return f"{self.settings.prefix}/lobby/set"
+
+    # ---- the receiver's side -----------------------------------------------------------
+    def check_available(self) -> None:
+        if self._client_factory is None:
+            self._client_factory = _aiomqtt_client_factory(lobby=True)
+
+    def start(self) -> None:
+        self.check_available()
+        self._task = asyncio.get_running_loop().create_task(self._run())
+        self.log(
+            "lobby_mqtt_start",
+            client_id=lobby_client_id(self.settings),
+            state_topic=self.state_topic,
+            seats=f"{SEAT_TOPIC}/+",
+            commands=self.command_topic,
+        )
+
+    async def stop(self) -> None:
+        """Say the lobby is offline, and disconnect."""
+        task, self._task = self._task, None
+        if task is None:
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(task, STOP_TIMEOUT + 1)
+
+    def state(self) -> dict[str, Any]:
+        return {
+            "connected": self.connected,
+            "published": self.published,
+            "received": self.received,
+            "error": self.error,
+        }
+
+    def _on_change(self) -> None:
+        self._dirty = True
+        self._wake.set()
+
+    def _on_event(self, event: dict[str, Any]) -> None:
+        self._events.append(event)
+        self._wake.set()
+
+    # ---- the broker's side -------------------------------------------------------------
+    async def _run(self) -> None:
+        retry = RETRY_FIRST
+        while True:
+            try:
+                client = self._client_factory(self.settings)
+                async with client:
+                    self.connected, self.error = True, None
+                    self.log("lobby_mqtt_connected")
+                    retry = RETRY_FIRST
+                    await self._session(client)
+            except Exception as e:  # aiomqtt's MqttError, and anything else: the lobby goes on without it
+                self.error = f"{type(e).__name__}: {e}"
+            finally:
+                self.connected = False
+            self.log("lobby_mqtt_unavailable", error=self.error, retry_s=retry)
+            await asyncio.sleep(retry)
+            retry = min(RETRY_MAX, retry * 2)
+
+    async def _session(self, client: Any) -> None:
+        """One connection: listen to the seats and the commands, then publish what changes."""
+        try:
+            await client.subscribe(f"{SEAT_TOPIC}/+", qos=1)
+            await client.subscribe(self.command_topic, qos=1)
+            # What happened while the broker was away is not news any more; the state is.
+            self._events.clear()
+            self._dirty = True
+            reader = asyncio.ensure_future(self._read(client))
+            try:
+                while True:
+                    await self._flush(client)
+                    waiter = asyncio.ensure_future(self._wake.wait())
+                    done, _ = await asyncio.wait({waiter, reader}, return_when=asyncio.FIRST_COMPLETED)
+                    if reader in done:
+                        waiter.cancel()
+                        reader.result()  # the connection's error, if it ended in one
+                        raise ConnectionError("the broker stopped sending messages")
+                    self._wake.clear()
+            finally:
+                reader.cancel()
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):  # the receiver stops: no pads are left, and no codes
+                await asyncio.wait_for(self._publish(client, self.state_topic, OFFLINE_STATE), STOP_TIMEOUT)
+                self.log("lobby_mqtt_offline")
+            raise
+
+    async def _flush(self, client: Any) -> None:
+        if self._dirty:
+            self._dirty = False
+            await self._publish(client, self.state_topic, self.lobby.payload())
+        while self._events:
+            event = self._events.popleft()
+            try:
+                await self._publish(client, self.event_topic, event, retain=False)
+            except BaseException:
+                self._events.appendleft(event)
+                raise
+
+    async def _read(self, client: Any) -> None:
+        async for message in client.messages:
+            self.received += 1
+            self.on_message(str(message.topic), message.payload, bool(getattr(message, "retain", False)))
+
+    def on_message(self, topic: str, payload: Any, retain: bool = False) -> None:
+        """A message on a topic the bridge listens to: a seat's presence, or a command."""
+        if isinstance(payload, (bytes, bytearray)):
+            payload = bytes(payload).decode("utf-8", "replace")
+        text = str(payload) if payload is not None else ""
+        try:
+            data = json.loads(text) if text.strip() else None
+        except ValueError:
+            data = text
+        if topic.startswith(f"{SEAT_TOPIC}/"):
+            seat = topic[len(SEAT_TOPIC) + 1 :]
+            if data is not None and not isinstance(data, dict):
+                self.log("lobby_seat_unreadable", seat=seat, payload=text[:200])
+                return
+            self.lobby.seat_presence(seat, data)  # an empty payload: the seat's presence was cleared
+        elif topic == self.command_topic:
+            if retain:  # a command is for now: one kept by the broker would be carried out at every connect
+                self.log("lobby_command_refused", command=data, reason="a retained command")
+                return
+            self.lobby.command(data)
+
+    async def _publish(self, client: Any, topic: str, payload: dict[str, Any], *, retain: bool = True) -> None:
+        await client.publish(topic, _encode(payload), qos=1, retain=retain)
+        self.published += 1
+
+
+def lobby_client_id(settings: MqttSettings) -> str:
+    return f"{settings.client_id}-lobby"
+
+
+def _aiomqtt_client_factory(*, lobby: bool = False) -> Any:
+    """How a bridge makes a client: aiomqtt's, with the receiver's last will, or with ``lobby``
+    the lobby's (:data:`~stadiacast.lobby.OFFLINE_STATE`) on a client id of its own."""
     try:
         import aiomqtt
     except ImportError:
         raise SetupError("--mqtt needs the mqtt extra: pip install 'stadiacast[mqtt]'") from None
 
     def make(settings: MqttSettings) -> aiomqtt.Client:
+        if lobby:
+            identifier = lobby_client_id(settings)
+            will = aiomqtt.Will(f"{settings.prefix}/lobby", _encode(OFFLINE_STATE), qos=1, retain=True)
+        else:
+            identifier = settings.client_id
+            will = aiomqtt.Will(settings.status_topic, OFFLINE, qos=1, retain=True)
         return aiomqtt.Client(
             settings.host,
             settings.port,
             username=settings.username,
             password=settings.password,
-            identifier=settings.client_id,
-            will=aiomqtt.Will(settings.status_topic, OFFLINE, qos=1, retain=True),
+            identifier=identifier,
+            will=will,
             tls_context=ssl.create_default_context() if settings.tls else None,
             keepalive=30,
         )
@@ -434,9 +625,12 @@ def _aiomqtt_client_factory() -> Any:
 
 __all__ = [
     "HEARTBEAT",
+    "SEAT_TOPIC",
+    "LobbyBridge",
     "MqttBridge",
     "MqttSettings",
     "discovery_messages",
+    "lobby_client_id",
     "parse_broker_url",
     "receiver_discovery",
     "state_payload",

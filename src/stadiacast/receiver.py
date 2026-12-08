@@ -46,7 +46,8 @@ from stadiacast.protos import Protos, decode_unknown, printable
 from stadiacast.virtual_gamepad import VirtualGamepads
 
 if TYPE_CHECKING:
-    from stadiacast.mqtt import MqttBridge
+    from stadiacast.lobby import Lobby
+    from stadiacast.mqtt import LobbyBridge, MqttBridge
 
 #: Sessions kept at once; beyond this the least recently seen controller is forgotten.
 MAX_CONTROLLERS = 8
@@ -166,6 +167,8 @@ class Receiver:
         self.gamepads: VirtualGamepads | None = None  # --gamepad: a virtual pad per controller
         self.mic_device: MicrophoneDevice | None = None  # --mic-device: the microphones as a device of this computer
         self.mqtt: MqttBridge | None = None  # --mqtt: the controllers published to a broker
+        self.lobby: Lobby | None = None  # --lobby: a virtual pad only for a controller that joined a seat
+        self.lobby_mqtt: LobbyBridge | None = None  # --lobby: the seats, the codes and the commands over MQTT
         self._by_id: dict[str, ControllerSession] = {}  # device ids and serials
         self._by_ip: dict[str, ControllerSession] = {}  # latest controller seen from an address
         self._by_token: dict[str, ControllerSession] = {}  # display token -> session (GMsg attribution)
@@ -208,9 +211,13 @@ class Receiver:
 
             self.mqtt = MqttBridge(MqttSettings.from_config(self.cfg), self.log)
             self.mqtt.check_available()
+        if self.cfg.lobby:
+            self._make_lobby()
         ensure_certificate(self.cfg, self.log)
         if self.cfg.gamepad != "off" and self.gamepads is None:
             self.gamepads = VirtualGamepads.create(self.cfg, self.log, self)
+        if self.lobby is not None and self.gamepads is not None:
+            self.gamepads.lobby, self.lobby.gate = self.lobby, self.gamepads
         if self.gamepads is not None and self.cfg.start_game is None:
             # Rumble has no path but the game session, so a virtual pad implies StartGame.
             self.cfg.start_game = "auto"
@@ -244,6 +251,10 @@ class Receiver:
         self._watch_task = asyncio.get_running_loop().create_task(self._watch_loop())
         if self.mqtt is not None:
             self.mqtt.start(self)  # a broker that is not there is tried again in the background
+        if self.lobby is not None:
+            self.lobby.start(self)
+        if self.lobby_mqtt is not None:
+            self.lobby_mqtt.start()
         self.log(
             "ready",
             version=__version__,
@@ -265,6 +276,19 @@ class Receiver:
             mic_record=self.cfg.mic_record,
             log_dir=self.cfg.log_dir,
         )
+
+    def _make_lobby(self) -> None:
+        """``--lobby``: the lobby and its own MQTT connection, said wrong before anything is made."""
+        if not self.cfg.mqtt or self.cfg.gamepad == "off":
+            raise SetupError("--lobby needs --mqtt (its seats and codes) and --gamepad (the pads it hands out)")
+        from stadiacast.lobby import Lobby
+        from stadiacast.mqtt import LobbyBridge, MqttSettings
+
+        if self.lobby is None:
+            self.lobby = Lobby(self.log, self, names=self.cfg.controller_names)
+        if self.lobby_mqtt is None:
+            self.lobby_mqtt = LobbyBridge(MqttSettings.from_config(self.cfg), self.log, self.lobby)
+            self.lobby_mqtt.check_available()
 
     def _open_mic_device(self) -> MicrophoneDevice:
         """``--mic-device``: the device, found or made, and running. Not for the event loop."""
@@ -303,6 +327,10 @@ class Receiver:
         self.live_changed()  # the /_events streams end here, before their listeners are waited for
         if self.mqtt is not None:  # first, so the broker hears offline while the controllers are still known
             await self.mqtt.stop()
+        if self.lobby_mqtt is not None:  # the lobby says it is offline: no pads, no codes
+            await self.lobby_mqtt.stop()
+        if self.lobby is not None:
+            self.lobby.close()
         for task in (self._stats_task, self._watch_task):
             if task:
                 task.cancel()
@@ -1151,7 +1179,7 @@ class Receiver:
 
     def status(self) -> dict[str, Any]:
         """The ``/_status`` document."""
-        return {
+        doc = {
             "version": __version__,
             "controllers": {ctl.label: ctl.status() for ctl in self.controllers.values()},
             "advertise_ip": self.cfg.advertise_ip,
@@ -1161,3 +1189,9 @@ class Receiver:
             "event_counts": self.log.counts,
             "log_dir": self.cfg.log_dir,
         }
+        if self.lobby is not None:  # --lobby: who joined which seat, the codes, the seats
+            doc["lobby"] = {
+                **self.lobby.status(),
+                "mqtt": self.lobby_mqtt.state() if self.lobby_mqtt is not None else None,
+            }
+        return doc
