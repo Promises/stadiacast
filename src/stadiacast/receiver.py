@@ -19,6 +19,7 @@ import html
 import json
 import os
 import re
+import shlex
 import socket
 import sys
 import time
@@ -50,6 +51,10 @@ if TYPE_CHECKING:
     from stadiacast.mqtt import LobbyBridge, MqttBridge
     from stadiacast.shield_sink import UdpShieldSink
     from stadiacast.shield_stream import ShieldStreamWatch
+
+#: Seconds --shield-quit-cmd may take (adb to a Shield that went away hangs) before it is killed.
+SHIELD_QUIT_TIMEOUT = 20.0
+
 
 #: Sessions kept at once; beyond this the least recently seen controller is forgotten.
 MAX_CONTROLLERS = 8
@@ -173,6 +178,7 @@ class Receiver:
         self.lobby_mqtt: LobbyBridge | None = None  # --lobby: the seats, the codes and the commands over MQTT
         self.shield_sink: UdpShieldSink | None = None  # --shield-sink: Shield mode's controllers to the Shield
         self.shield_stream: ShieldStreamWatch | None = None  # --shield-sink: where the Shield streams from
+        self._shield_quit_tasks: set[asyncio.Task[None]] = set()  # --shield-quit-cmd runs under way
         self._by_id: dict[str, ControllerSession] = {}  # device ids and serials
         self._by_ip: dict[str, ControllerSession] = {}  # latest controller seen from an address
         self._by_token: dict[str, ControllerSession] = {}  # display token -> session (GMsg attribution)
@@ -318,6 +324,37 @@ class Receiver:
             )
         lobby.sink = self.shield_sink
         self.shield_sink.on_rumble = lobby.shield_rumble
+        if self.cfg.shield_quit_cmd:
+            lobby.on_shield_quit = self._shield_quit
+
+    def _shield_quit(self) -> None:
+        """``--shield-quit-cmd``, from the lobby's Assistant + Y hold: run in the background, so a
+        slow or hanging command (adb to a Shield that went away) never holds up a controller."""
+        task = asyncio.get_running_loop().create_task(self._run_shield_quit())
+        self._shield_quit_tasks.add(task)
+        task.add_done_callback(self._shield_quit_tasks.discard)
+
+    async def _run_shield_quit(self) -> None:
+        argv = shlex.split(self.cfg.shield_quit_cmd)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as e:
+            self.log("shield_quit_failed", command=argv[0], error=str(e))
+            return
+        try:
+            _, err = await asyncio.wait_for(proc.communicate(), SHIELD_QUIT_TIMEOUT)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            self.log("shield_quit_failed", command=argv[0], error=f"no answer in {SHIELD_QUIT_TIMEOUT:.0f} s")
+            return
+        tail = err.decode(errors="replace").strip()[-200:]
+        self.log("shield_quit", command=argv[0], rc=proc.returncode, stderr=tail or None)
 
     def _open_mic_device(self) -> MicrophoneDevice:
         """``--mic-device``: the device, found or made, and running. Not for the event loop."""

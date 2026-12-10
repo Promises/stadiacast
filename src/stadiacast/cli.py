@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import ipaddress
 import json
+import shlex
 import signal
 import sys
 from collections.abc import Sequence
@@ -485,6 +486,14 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         help=f"the seat router's file of who streams from which seat (default {DEFAULT_STREAMS})",
     )
     g.add_argument(
+        "--shield-quit-cmd",
+        default="",
+        metavar="CMD",
+        help="a command that ends the Shield's stream (for example an adb keyevent BACK to it): a controller "
+        "that followed the Shield into a seat holds Assistant + Y for 1.5 s to run it (split like a shell "
+        "would, but run without one)",
+    )
+    g.add_argument(
         "--shield-seat",
         action="append",
         default=[],
@@ -643,6 +652,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         shield_ip=shield_ip,
         shield_streams=a.shield_streams,
         shield_seats=shield_seats,
+        shield_quit_cmd=a.shield_quit_cmd,
         lobby=a.lobby,
         controller_names=controller_names,
         proto_dir=a.proto_dir,
@@ -654,10 +664,13 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
 
 def _shield_flags(ap: argparse.ArgumentParser, a: argparse.Namespace) -> tuple[str, dict[str, str]]:
     """Shield mode's flags, checked: the Shield's address in the streams file, and the seat map."""
-    others = a.shield_ip or a.shield_seat or a.shield_streams != DEFAULT_STREAMS
+    others = a.shield_ip or a.shield_seat or a.shield_quit_cmd or a.shield_streams != DEFAULT_STREAMS
     if not a.shield_sink:
         if others:
-            ap.error("--shield-ip, --shield-streams and --shield-seat are for --shield-sink, which is not given")
+            ap.error(
+                "--shield-ip, --shield-streams, --shield-seat and --shield-quit-cmd are for --shield-sink, "
+                "which is not given"
+            )
         return "", dict(DEFAULT_SEATS)
     if not a.lobby:
         ap.error("--shield-sink is Shield mode of --lobby, which is not given")
@@ -670,6 +683,12 @@ def _shield_flags(ap: argparse.ArgumentParser, a: argparse.Namespace) -> tuple[s
         shield_ip = str(ipaddress.ip_address(shield_ip))
     except ValueError:
         ap.error(f"--shield-ip {shield_ip!r}: the streams file names clients by IP address; give the Shield's")
+    if a.shield_quit_cmd:
+        try:
+            if not shlex.split(a.shield_quit_cmd):
+                raise ValueError("it is empty")
+        except ValueError as e:
+            ap.error(f"--shield-quit-cmd: {e}")
     seats: dict[str, str] = {}
     for item in a.shield_seat:
         router, _, lobby = item.partition("=")

@@ -87,6 +87,11 @@ SHIELD_ACTIVE_TRIGGER = 32
 #: The seat the lobby state names for a controller on the sink: it shows as joined there, which
 #: every reader of the state already knows means "not waiting", and no seat is called so.
 SHIELD_SEAT = "shield"
+#: A controller that followed the Shield's stream into a seat holds Assistant + Y this long to end
+#: that stream (``--shield-quit-cmd``): it plays in the seat directly, so Moonlight on the Shield
+#: never sees its buttons and its own quit combo cannot reach it.
+QUIT_COMBO = int(Button.ASSISTANT | Button.Y)
+QUIT_HOLD = 1.5
 
 WAITING, JOINED, SHIELD = "waiting", "joined", "shield"
 #: Why a controller joined or left, as the events say it: ``shield`` is the Shield's stream
@@ -240,6 +245,7 @@ class LobbyPad:
     ring: CodeRing
     leave: Hold  # Assistant + Capture
     shield_hold: Hold  # d-pad Up + Y
+    quit: Hold  # Assistant + Y: end the Shield's stream
     state: str = WAITING
     seat: str | None = None
     #: In Shield mode: on the sink (state SHIELD), or joined to the seat the Shield streams from.
@@ -277,6 +283,7 @@ class Lobby:
         seat_grace: float = SEAT_GRACE,
         shield_hold: float = SHIELD_HOLD,
         shield_idle: float = SHIELD_IDLE,
+        quit_hold: float = QUIT_HOLD,
     ) -> None:
         self.log = log
         self.rx = rx
@@ -288,6 +295,9 @@ class Lobby:
         self.on_event: Callable[[dict[str, Any]], None] | None = None
         #: Shield mode's sink, which the receiver hands in with ``--shield-sink``; None: no Shield mode.
         self.sink: ShieldSink | None = None
+        #: ``--shield-quit-cmd``: ends the Shield's stream (the receiver runs the command); None: the
+        #: Assistant + Y hold is refused with the left pulse.
+        self.on_shield_quit: Callable[[], None] | None = None
         self._clock = clock
         self._choice = choice
         self.code_window = code_window
@@ -295,6 +305,7 @@ class Lobby:
         self.seat_grace = seat_grace
         self.shield_hold = shield_hold
         self.shield_idle = shield_idle
+        self.quit_hold = quit_hold
         self._pads: dict[str, LobbyPad] = {}  # label -> the controller, in the order they came
         self._seats: dict[str, SeatPresence] = {}
         self._stream: str | None = None  # the lobby seat the Shield streams from (shield_stream)
@@ -339,6 +350,7 @@ class Lobby:
             CodeRing(self.code_window),
             leave=Hold(LEAVE_COMBO, self.leave_hold),
             shield_hold=Hold(SHIELD_COMBO, self.shield_hold),
+            quit=Hold(QUIT_COMBO, self.quit_hold),
         )
         self.log("lobby_waiting", controller=label, name=self.name_of(label))
         self._new_codes()
@@ -565,11 +577,12 @@ class Lobby:
 
     # ---- the hold combos ------------------------------------------------------------------
     def _follow_holds(self, pad: LobbyPad, buttons: int) -> None:
-        """Both combos are followed in every state; what a hold does is decided when it fires."""
+        """The combos are followed in every state; what a hold does is decided when it fires."""
         held_for = self._follow_hold(pad, pad.leave, buttons, self._combo_held)
         if held_for is not None and held_for <= DISMISS_TAP_MAX:
             self._dismiss(pad)
         self._follow_hold(pad, pad.shield_hold, buttons, self._shield_held)
+        self._follow_hold(pad, pad.quit, buttons, self._quit_held)
 
     def _follow_hold(self, pad: LobbyPad, hold: Hold, buttons: int, fire: Callable[[LobbyPad], None]) -> float | None:
         """Start or end a hold. Returns, for a combo let go before it fired, how long it was held."""
@@ -592,6 +605,7 @@ class Lobby:
         """The state changed: a hold under way is not one in the new state."""
         pad.leave.cancel(pad.buttons)
         pad.shield_hold.cancel(pad.buttons)
+        pad.quit.cancel(pad.buttons)
 
     def _shield_held(self, pad: LobbyPad) -> None:
         """Up + Y held: a waiting controller goes into Shield mode, one on the sink leaves it. A
@@ -601,6 +615,21 @@ class Lobby:
             self.shield(pad.label, "combo")
         elif pad.state == SHIELD:
             self.unshield(pad.label, "combo")
+
+    def _quit_held(self, pad: LobbyPad) -> None:
+        """Assistant + Y held by a controller that followed the Shield's stream into its seat: the
+        Shield is asked to end the stream, as its remote's Back would; when it has ended, the
+        controller goes back to the sink as for any end of the stream. Anywhere else the two are a
+        game's buttons and nothing happens."""
+        if pad.state != JOINED or not pad.shield or self._stream is None or pad.seat != self._stream:
+            return
+        if self.on_shield_quit is None:
+            self.log("lobby_shield_quit_unavailable", controller=pad.label, name=self.name_of(pad.label))
+            self._play(pad, LEFT_PULSE)
+            return
+        self.log("lobby_shield_quit", controller=pad.label, name=self.name_of(pad.label), seat=pad.seat)
+        self._play(pad, TICK)
+        self.on_shield_quit()
 
     def _dismiss(self, pad: LobbyPad) -> None:
         """A joined controller tapped Assistant + Capture: its seat's screen hides the prompts of
@@ -805,7 +834,7 @@ class Lobby:
 
     @staticmethod
     def _quiet(pad: LobbyPad) -> None:
-        for hold in (pad.leave, pad.shield_hold):
+        for hold in (pad.leave, pad.shield_hold, pad.quit):
             hold.cancel(0)
         if pad.idle is not None:
             pad.idle.cancel()
@@ -841,6 +870,7 @@ __all__ = [
     "LEFT_PULSE",
     "OFFLINE_STATE",
     "PROTOCOL_VERSION",
+    "QUIT_COMBO",
     "SEAT_GRACE",
     "SHIELD",
     "SHIELD_ACTIVE_STICK",
