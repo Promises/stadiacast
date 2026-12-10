@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from stadiacast.rtc import WIRE_ID_DC_RPC_DISPLAY
+from stadiacast.shield_stream import DEFAULT_SEATS, DEFAULT_STREAMS
 
 #: Where the controller uploads Clearcut analytics (SNI ``play.googleapis.com``).
 #: ``--clearcut-block`` targets exactly these names.
@@ -123,6 +124,12 @@ class Config:
     mqtt_password_file: str | None = None  # read at start: a password given as a flag would be in ps and the journal
     mqtt_prefix: str = "stadiacast"  # PREFIX/controller/SERIAL/{state,availability}, PREFIX/receiver/HOST/status
     mqtt_discovery_prefix: str = "homeassistant"  # Home Assistant's discovery prefix; '' publishes no discovery
+
+    # -- Shield mode of the pad lobby: d-pad Up + Y makes a waiting controller the Shield's pad --
+    shield_sink: str = ""  # '' off | udp://HOST:PORT: the Shield's receiver (docs/shield-sink.md)
+    shield_ip: str = ""  # the Shield's IP in the streams file (the CLI makes it the sink's host when not given)
+    shield_streams: str = DEFAULT_STREAMS  # the seat router's file of who streams from which seat
+    shield_seats: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SEATS))  # router seat -> lobby seat
 
     # -- the pad lobby (needs mqtt and a gamepad): a virtual pad only for a controller that joined a seat --
     lobby: bool = False  # PREFIX/lobby state and events, PREFIX/lobby/set commands, steambox/seat/+ presence

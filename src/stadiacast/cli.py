@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import signal
 import sys
@@ -18,6 +19,8 @@ from stadiacast.helpers import HELPER_FLAG, run_helper
 from stadiacast.ojd_gamepad import DEFAULT_PROFILE, PROFILES
 from stadiacast.receiver import Receiver
 from stadiacast.rtc import WIRE_ID_DC_RPC_DISPLAY, wire_id_valid
+from stadiacast.shield_sink import parse_sink_url
+from stadiacast.shield_stream import DEFAULT_SEATS, DEFAULT_STREAMS
 
 DEFAULT_CERT = "certs/fullchain.pem"
 DEFAULT_KEY = "certs/privkey.pem"
@@ -462,8 +465,37 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         action="store_true",
         help="a controller gets its virtual pad only once a code a seat shows was entered on it: the seats "
         "say they are there on steambox/seat/SEAT, the receiver publishes PREFIX/lobby and PREFIX/lobby/event "
-        "and takes commands on PREFIX/lobby/set; hold Assistant + Capture for 2 s to leave (needs --mqtt and "
-        "--gamepad)",
+        "and takes commands on PREFIX/lobby/set; hold Assistant + Capture for 2 s to leave, and d-pad Up + Y "
+        "for 1.5 s for Shield mode with --shield-sink (needs --mqtt and --gamepad)",
+    )
+    g.add_argument(
+        "--shield-sink",
+        default="",
+        metavar="udp://HOST:PORT",
+        help="Shield mode: a waiting controller held on d-pad Up + Y for 1.5 s sends its whole input to a "
+        "receiver on the Shield at HOST:PORT (docs/shield-sink.md) and takes the Shield's rumble back; while "
+        "the Shield streams from a seat, the controller joins that seat instead (--shield-streams)",
+    )
+    g.add_argument(
+        "--shield-ip",
+        default="",
+        metavar="IP",
+        help="the Shield's address as the seat router's streams file names it (default: the --shield-sink host)",
+    )
+    g.add_argument(
+        "--shield-streams",
+        default=DEFAULT_STREAMS,
+        metavar="PATH",
+        help=f"the seat router's file of who streams from which seat (default {DEFAULT_STREAMS})",
+    )
+    g.add_argument(
+        "--shield-seat",
+        action="append",
+        default=[],
+        metavar="ROUTER=LOBBY",
+        help="a seat of the streams file and the lobby seat it is (repeatable; default "
+        + ", ".join(f"{router}={lobby}" for router, lobby in DEFAULT_SEATS.items())
+        + ")",
     )
     g.add_argument(
         "--controller-name",
@@ -524,6 +556,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         ap.error("--lobby takes its seats and publishes its codes over MQTT: add --mqtt")
     if a.lobby and a.gamepad == "off":
         ap.error("--lobby decides which controllers get a virtual pad: add --gamepad")
+    shield_ip, shield_seats = _shield_flags(ap, a)
     if a.controller_name and not a.lobby:
         ap.error("--controller-name names the controllers in --lobby, which is not given")
     controller_names: dict[str, str] = {}
@@ -634,6 +667,10 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         mqtt_password_file=a.mqtt_password_file,
         mqtt_prefix=a.mqtt_prefix,
         mqtt_discovery_prefix="" if a.mqtt_discovery_prefix == "off" else a.mqtt_discovery_prefix,
+        shield_sink=a.shield_sink,
+        shield_ip=shield_ip,
+        shield_streams=a.shield_streams,
+        shield_seats=shield_seats,
         lobby=a.lobby,
         controller_names=controller_names,
         seat_phys=seat_phys,
@@ -642,6 +679,33 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         preset=a.preset,
         verbose=a.verbose,
     )
+
+
+def _shield_flags(ap: argparse.ArgumentParser, a: argparse.Namespace) -> tuple[str, dict[str, str]]:
+    """Shield mode's flags, checked: the Shield's address in the streams file, and the seat map."""
+    others = a.shield_ip or a.shield_seat or a.shield_streams != DEFAULT_STREAMS
+    if not a.shield_sink:
+        if others:
+            ap.error("--shield-ip, --shield-streams and --shield-seat are for --shield-sink, which is not given")
+        return "", dict(DEFAULT_SEATS)
+    if not a.lobby:
+        ap.error("--shield-sink is Shield mode of --lobby, which is not given")
+    try:
+        host, _ = parse_sink_url(a.shield_sink)
+    except ValueError as e:
+        ap.error(f"--shield-sink {e}")
+    shield_ip = a.shield_ip or host
+    try:
+        shield_ip = str(ipaddress.ip_address(shield_ip))
+    except ValueError:
+        ap.error(f"--shield-ip {shield_ip!r}: the streams file names clients by IP address; give the Shield's")
+    seats: dict[str, str] = {}
+    for item in a.shield_seat:
+        router, _, lobby = item.partition("=")
+        if not router.strip() or not lobby.strip():
+            ap.error(f"--shield-seat {item!r}: give it as ROUTER=LOBBY")
+        seats[router.strip()] = lobby.strip()
+    return shield_ip, seats or dict(DEFAULT_SEATS)
 
 
 #: What the start says about when ``--mic`` has the controllers' microphones on.
