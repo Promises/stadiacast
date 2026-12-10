@@ -477,6 +477,18 @@ puts the controller back to waiting (not the Stadia button: held, it powers the 
 The controller feels each step: a light tick for every code press, two short pulses when it
 joins, one long pulse when it leaves.
 
+**Shield mode** (`--shield-sink udp://HOST:PORT`) makes a waiting controller the pad of a box
+that streams the seats, an NVIDIA Shield running Moonlight: hold **d-pad Up + Y** for 1.5 s and
+it feels two ticks. While the Shield streams from a seat (the seat router's
+`/run/steambox-seats/streams.json`, `--shield-streams`; the Shield's address is the sink's host or
+`--shield-ip`; `--shield-seat ROUTER=LOBBY` maps the router's seat names, by default
+`seat1=seat0,seat2=seat2`), the controller is joined to that seat as an ordinary pad. While it
+does not, the controller has no pad here and its whole input goes to a receiver on the Shield
+over UDP, which makes a pad there and sends its rumble back
+([docs/shield-sink.md](docs/shield-sink.md)); a stream that ends is waited out for 10 s first,
+so a reconnect does not bounce it. It is never in a seat and on the Shield at once. The same
+hold, the leave combo, or 30 minutes unused while nothing streams end Shield mode (one pulse).
+
 ```sh
 stadiacast --preset live --gamepad uhid --mqtt mqtt://192.168.1.10 ... \
     --lobby --controller-name 99090YCAC58XFK=Henning
@@ -485,8 +497,8 @@ stadiacast --preset live --gamepad uhid --mqtt mqtt://192.168.1.10 ... \
 | topic | who | what |
 |---|---|---|
 | `steambox/seat/SEAT` (retained) | each seat | `{"v": 1, "seat": "seat0", "online": true, "name": "TV", ...}`; a seat offline (or with no presence) for 30 s sends its controllers back to waiting |
-| `stadiacast/lobby` (retained) | the receiver | `{"v": 1, "online": true, "pads": [{"controller", "serial", "name", "state": "waiting"/"joined", "seat"}], "codes": {"seat0": ["up", "up", "x", "b"]}, "ts"}`; `codes` only while a controller waits, new whenever one starts waiting or joins |
-| `stadiacast/lobby/event` | the receiver | `{"v": 1, "event": "joined"/"left", "controller", "name", "seat", "via"}`, `via` one of `code`, `combo`, `command`, `seat_offline`, `disconnect` |
+| `stadiacast/lobby` (retained) | the receiver | `{"v": 1, "online": true, "pads": [{"controller", "serial", "name", "state": "waiting"/"joined", "seat"}], "codes": {"seat0": ["up", "up", "x", "b"]}, "ts"}`; `codes` only while a controller waits, new whenever one starts waiting or joins; a controller on the Shield sink is `"state": "joined", "seat": "shield"`, and every controller in Shield mode has `"shield": true` |
+| `stadiacast/lobby/event` | the receiver | `{"v": 1, "event": "joined"/"left", "controller", "name", "seat", "via"}`, `via` one of `code`, `combo`, `command`, `seat_offline`, `disconnect`, `shield` (the Shield's stream started or ended), `idle`; seat `shield` is Shield mode starting or ending |
 | `stadiacast/lobby/set` | anyone | `{"controller": "c0", "action": "join", "seat": "seat0"}` or `{"controller": "c0", "action": "leave"}`; `controller` is the label or the serial, a retained command is ignored |
 
 The code counts the last four presses of the code buttons within five seconds, so a wrong press

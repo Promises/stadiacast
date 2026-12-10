@@ -48,6 +48,8 @@ from stadiacast.virtual_gamepad import VirtualGamepads
 if TYPE_CHECKING:
     from stadiacast.lobby import Lobby
     from stadiacast.mqtt import LobbyBridge, MqttBridge
+    from stadiacast.shield_sink import UdpShieldSink
+    from stadiacast.shield_stream import ShieldStreamWatch
 
 #: Sessions kept at once; beyond this the least recently seen controller is forgotten.
 MAX_CONTROLLERS = 8
@@ -169,6 +171,8 @@ class Receiver:
         self.mqtt: MqttBridge | None = None  # --mqtt: the controllers published to a broker
         self.lobby: Lobby | None = None  # --lobby: a virtual pad only for a controller that joined a seat
         self.lobby_mqtt: LobbyBridge | None = None  # --lobby: the seats, the codes and the commands over MQTT
+        self.shield_sink: UdpShieldSink | None = None  # --shield-sink: Shield mode's controllers to the Shield
+        self.shield_stream: ShieldStreamWatch | None = None  # --shield-sink: where the Shield streams from
         self._by_id: dict[str, ControllerSession] = {}  # device ids and serials
         self._by_ip: dict[str, ControllerSession] = {}  # latest controller seen from an address
         self._by_token: dict[str, ControllerSession] = {}  # display token -> session (GMsg attribution)
@@ -253,6 +257,10 @@ class Receiver:
             self.mqtt.start(self)  # a broker that is not there is tried again in the background
         if self.lobby is not None:
             self.lobby.start(self)
+        if self.shield_sink is not None:
+            await self.shield_sink.start()
+        if self.shield_stream is not None:
+            self.shield_stream.start()
         if self.lobby_mqtt is not None:
             self.lobby_mqtt.start()
         self.log(
@@ -289,6 +297,27 @@ class Receiver:
         if self.lobby_mqtt is None:
             self.lobby_mqtt = LobbyBridge(MqttSettings.from_config(self.cfg), self.log, self.lobby)
             self.lobby_mqtt.check_available()
+        if self.cfg.shield_sink:
+            self._make_shield(self.lobby)
+
+    def _make_shield(self, lobby: Lobby) -> None:
+        """``--shield-sink``: Shield mode's sink and the watch of the Shield's stream, wired to the lobby."""
+        from stadiacast.shield_sink import UdpShieldSink, parse_sink_url
+        from stadiacast.shield_stream import ShieldStreamWatch
+
+        if self.shield_sink is None:
+            try:
+                host, port = parse_sink_url(self.cfg.shield_sink)
+            except ValueError as e:
+                raise SetupError(f"--shield-sink {e}") from None
+            self.shield_sink = UdpShieldSink(host, port, self.log)
+        if self.shield_stream is None:
+            shield_ip = self.cfg.shield_ip or self.shield_sink.host
+            self.shield_stream = ShieldStreamWatch(
+                self.cfg.shield_streams, shield_ip, lobby.shield_stream, self.log, seats=self.cfg.shield_seats
+            )
+        lobby.sink = self.shield_sink
+        self.shield_sink.on_rumble = lobby.shield_rumble
 
     def _open_mic_device(self) -> MicrophoneDevice:
         """``--mic-device``: the device, found or made, and running. Not for the event loop."""
@@ -329,6 +358,10 @@ class Receiver:
             await self.mqtt.stop()
         if self.lobby_mqtt is not None:  # the lobby says it is offline: no pads, no codes
             await self.lobby_mqtt.stop()
+        if self.shield_stream is not None:
+            self.shield_stream.stop()
+        if self.shield_sink is not None:  # the Shield's pads go
+            await self.shield_sink.stop()
         if self.lobby is not None:
             self.lobby.close()
         for task in (self._stats_task, self._watch_task):
@@ -1193,5 +1226,7 @@ class Receiver:
             doc["lobby"] = {
                 **self.lobby.status(),
                 "mqtt": self.lobby_mqtt.state() if self.lobby_mqtt is not None else None,
+                "shield_sink": self.shield_sink.status() if self.shield_sink is not None else None,
+                "shield_stream": self.shield_stream.status() if self.shield_stream is not None else None,
             }
         return doc

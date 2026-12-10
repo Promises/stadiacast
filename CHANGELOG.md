@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format follows
 - `Receiver.watch_controllers()`: a program that runs the receiver can follow the controllers
   through snapshots and events (connected, disconnected, battery, power, ...) without reaching
   into their sessions. The MQTT bridge is built on it.
+- Shield mode in `--lobby` (below), with `--shield-sink udp://HOST:PORT`: d-pad Up + Y held for
+  1.5 s makes a waiting controller the pad of a Shield that streams the seats. While the Shield
+  streams from a seat (`--shield-streams`, the seat router's file) the controller joins that seat;
+  otherwise its whole input goes to a receiver on the Shield over UDP and the Shield's rumble
+  comes back ([docs/shield-sink.md](docs/shield-sink.md)).
 - `--lobby` (with `--mqtt` and `--gamepad`): a controller gets its virtual pad only once a
   four-button code that a seat shows is entered on it, which joins it to that seat; holding
   Assistant + Capture for two seconds lets go of the pad again. Seats say they are there on
