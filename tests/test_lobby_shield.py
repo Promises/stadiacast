@@ -16,6 +16,7 @@ from stadiacast.gamepad import Button, GamepadState
 from stadiacast.lobby import (
     ACCEPTED,
     LEFT_PULSE,
+    QUIT_COMBO,
     SHIELD_COMBO,
     SHIELD_ON,
     Lobby,
@@ -76,6 +77,7 @@ class ShieldHarness(Harness):
     def __init__(self, *, sink: bool = True, **kw: Any) -> None:
         kw.setdefault("shield_hold", HOLD)
         kw.setdefault("leave_hold", HOLD)
+        kw.setdefault("quit_hold", HOLD)
         super().__init__(**kw)
         self.calls: list[tuple[Any, ...]] = []
         self.lobby.gate = SharedGate(self.calls)  # type: ignore[assignment]
@@ -482,6 +484,54 @@ def test_the_state_payload_shows_shield_mode() -> None:
     run(body)
 
 
+def test_assistant_and_y_held_in_the_followed_seat_ends_the_shields_stream() -> None:
+    async def body() -> None:
+        h = ShieldHarness()
+        quits: list[int] = []
+        h.lobby.on_shield_quit = lambda: quits.append(1)
+        await h.to_shield()
+        await h.hold("c0", QUIT_COMBO)  # on the sink: Assistant + Y are only the Shield's buttons
+        assert quits == []
+        h.lobby.shield_stream("seat0")
+        assert h.state() == ("joined", "seat0", True)
+        await h.hold("c0", QUIT_COMBO)
+        assert quits == [1]
+        assert h.state() == ("joined", "seat0", True)  # it stays until the stream really ends
+        h.lobby.shield_stream(None)
+        assert h.state() == ("joined", "shield", True)  # then back on the sink, as for any end
+
+    run(body)
+
+
+def test_assistant_and_y_are_a_games_buttons_for_other_joined_controllers() -> None:
+    async def body() -> None:
+        h = ShieldHarness()
+        quits: list[int] = []
+        h.lobby.on_shield_quit = lambda: quits.append(1)
+        h.lobby.join("c0", "seat0", "code")  # an ordinary joined controller, while the Shield streams there
+        h.lobby.shield_stream("seat0")
+        await h.hold("c0", QUIT_COMBO)
+        assert quits == [] and h.state() == ("joined", "seat0", False)
+
+    run(body)
+
+
+def test_without_a_quit_command_the_hold_is_refused_with_one_pulse() -> None:
+    async def body() -> None:
+        h = ShieldHarness()
+        game = h.games["c0"]
+        await h.to_shield()
+        h.lobby.shield_stream("seat2")
+        await asyncio.sleep(0.4)
+        game.rumbles.clear()
+        await h.hold("c0", QUIT_COMBO)
+        await asyncio.sleep(0.5)
+        assert game.rumbles == pattern_steps(LEFT_PULSE)
+        assert h.state() == ("joined", "seat2", True)
+
+    run(body)
+
+
 # ---- the flags ----------------------------------------------------------------------------
 def test_the_shield_flags() -> None:
     base = ["--mqtt", "mqtt://192.168.3.233", "--gamepad", "uhid", "--lobby"]
@@ -501,8 +551,12 @@ def test_the_shield_flags() -> None:
         "/tmp/s.json",
         {"a": "seat0", "b": "seat2"},
     )
+    cfg = parse_args(
+        [*base, "--shield-sink", "udp://192.168.3.218:47900", "--shield-quit-cmd", "adb shell 'input keyevent 4'"]
+    )
+    assert cfg.shield_quit_cmd == "adb shell 'input keyevent 4'"
     plain = parse_args(base)
-    assert plain.shield_sink == "" and plain.shield_ip == ""
+    assert plain.shield_sink == "" and plain.shield_ip == "" and plain.shield_quit_cmd == ""
     for argv in (
         [*base[:-1], "--shield-sink", "udp://10.0.0.5:1"],  # no --lobby
         [*base, "--shield-ip", "10.0.0.5"],  # no --shield-sink
@@ -511,6 +565,8 @@ def test_the_shield_flags() -> None:
         [*base, "--shield-sink", "udp://10.0.0.5"],  # no port
         [*base, "--shield-sink", "udp://shield.lan:1"],  # a name, and no --shield-ip
         [*base, "--shield-sink", "udp://10.0.0.5:1", "--shield-seat", "seat1"],
+        [*base, "--shield-quit-cmd", "true"],  # no --shield-sink
+        [*base, "--shield-sink", "udp://10.0.0.5:1", "--shield-quit-cmd", "adb 'unclosed"],
     ):
         with pytest.raises(SystemExit):
             parse_args(argv)

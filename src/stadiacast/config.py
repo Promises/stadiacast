@@ -130,6 +130,7 @@ class Config:
     shield_ip: str = ""  # the Shield's IP in the streams file (the CLI makes it the sink's host when not given)
     shield_streams: str = DEFAULT_STREAMS  # the seat router's file of who streams from which seat
     shield_seats: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SEATS))  # router seat -> lobby seat
+    shield_quit_cmd: str = ""  # '' off | a command (shell-split, no shell) that ends the Shield's stream
 
     # -- the pad lobby (needs mqtt and a gamepad): a virtual pad only for a controller that joined a seat --
     lobby: bool = False  # PREFIX/lobby state and events, PREFIX/lobby/set commands, steambox/seat/+ presence

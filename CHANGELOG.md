@@ -31,6 +31,9 @@ All notable changes to this project are documented here. The format follows
   streams from a seat (`--shield-streams`, the seat router's file) the controller joins that seat;
   otherwise its whole input goes to a receiver on the Shield over UDP and the Shield's rumble
   comes back ([docs/shield-sink.md](docs/shield-sink.md)).
+- `--shield-quit-cmd CMD`: a controller that followed the Shield into a seat holds Assistant + Y
+  for 1.5 s to run CMD, which ends the Shield's stream (for example an adb keyevent BACK); it plays
+  in the seat directly, so Moonlight on the Shield never sees its own quit combo.
 - `--lobby` (with `--mqtt` and `--gamepad`): a controller gets its virtual pad only once a
   four-button code that a seat shows is entered on it, which joins it to that seat; holding
   Assistant + Capture for two seconds lets go of the pad again. Seats say they are there on
