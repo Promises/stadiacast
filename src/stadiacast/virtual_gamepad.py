@@ -312,24 +312,37 @@ class VirtualGamepads:
         if cfg.gamepad == "uinput":
             check_available()  # the wrong system, no uinput, or no right to open it: said at start
             return cls(cfg, log, rx, UinputPad, kind="uinput")
+        # A uhid pad's physical path starts with its seat's prefix (--seat-phys), read when the
+        # pad is made. The factory runs in a worker thread: a seat that changed meanwhile went
+        # through dismiss(), whose new generation has that pad closed and made again.
         if cfg.gamepad == "uhid":
             check_uhid_available()  # the same for uhid
-            return cls(
+            uhid_pads: VirtualGamepads = cls(
                 cfg,
                 log,
                 rx,
-                lambda label: UhidPad(label, controller_uniq(rx.controllers.get(label), label)),
+                lambda label: UhidPad(
+                    label,
+                    controller_uniq(rx.controllers.get(label), label),
+                    phys_prefix=uhid_pads.phys_prefix(label),
+                ),
                 kind="uhid",
             )
+            return uhid_pads
         if cfg.gamepad == "dualsense":
             check_uhid_available("--gamepad dualsense")
-            return cls(
+            dualsense_pads: VirtualGamepads = cls(
                 cfg,
                 log,
                 rx,
-                lambda label: DualSensePad(label, controller_uniq(rx.controllers.get(label), label)),
+                lambda label: DualSensePad(
+                    label,
+                    controller_uniq(rx.controllers.get(label), label),
+                    phys_prefix=dualsense_pads.phys_prefix(label),
+                ),
                 kind="dualsense",
             )
+            return dualsense_pads
         if cfg.gamepad != "vigem":
             raise ValueError(f"unknown --gamepad {cfg.gamepad!r}; use off, vigem, ojd, uinput, uhid or dualsense")
         if sys.platform != "win32":
@@ -369,6 +382,12 @@ class VirtualGamepads:
     def dismiss(self, label: str) -> None:
         """--lobby: the controller left its seat; its pad goes, and its controller stays."""
         self._drop(label)
+
+    def phys_prefix(self, label: str) -> str:
+        """What the physical path of the controller's pad starts with: its seat's prefix
+        (``--seat-phys SEAT=PREFIX``), or nothing for a seat without one, and without the lobby."""
+        seat = self.seats.get(label)
+        return self.cfg.seat_phys.get(seat, "") if seat is not None else ""
 
     def _start(self, label: str) -> None:
         """Begin making the pad of ``label``, unless it has one, is getting one or was refused one."""
@@ -519,6 +538,7 @@ class VirtualGamepads:
             created["device"] = getattr(pad, "device", None)
         if self.kind in ("uhid", "dualsense"):
             created["uniq"] = getattr(pad, "uniq", None)
+            created["phys"] = getattr(pad, "phys", None)
         if self.lobby is not None:
             created["seat"] = self.seats.get(label)
         self.log("gamepad_created", controller=label, **created)

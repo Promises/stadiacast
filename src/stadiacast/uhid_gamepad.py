@@ -416,6 +416,20 @@ def check_available(flag: str = "--gamepad uhid") -> None:
     os.close(open_uhid(flag))
 
 
+#: The longest physical path the kernel keeps (``phys[64]`` in ``uhid_create2_req``, with its NUL).
+PHYS_MAX = 63
+
+
+def pad_phys(label: str, prefix: str = "", pid: int | None = None) -> str:
+    """The physical path a pad's nodes are found by, this process's and this controller's alone:
+    ``stadiacast/PID/LABEL``. A ``prefix`` (``--seat-phys``) goes in front, ``seat2/stadiacast/...``:
+    the kernel hands the path on to the pad's input device as its ``phys``, and udev can give the
+    nodes of a pad that has it to one seat (``HID_PHYS`` on the HID device, ``phys`` on the input
+    device)."""
+    phys = f"stadiacast/{os.getpid() if pid is None else pid}/{label}"
+    return f"{prefix}/{phys}" if prefix else phys
+
+
 def find_hidraw(phys: str, root: str = "/sys/devices/virtual/misc/uhid") -> str | None:
     """The ``hidraw`` node of the uhid device whose physical path is ``phys``, once the kernel has
     made it."""
@@ -604,7 +618,7 @@ class UhidPad:
     _wake_w: int
     _thread: threading.Thread
 
-    def __init__(self, label: str, uniq: str | None = None) -> None:
+    def __init__(self, label: str, uniq: str | None = None, *, phys_prefix: str = "") -> None:
         if not sys.platform.startswith("linux"):
             raise SetupError(f"{self.FLAG} is Linux only: it creates the pad through the kernel's uhid device")
         import select
@@ -612,7 +626,11 @@ class UhidPad:
         self.label = label
         self.uniq = self._identity((uniq or "").strip() or label)
         self.device = None
-        self._phys = f"stadiacast/{os.getpid()}/{label}"  # what the pad's nodes are found by: no other's
+        self._phys = pad_phys(label, phys_prefix)  # what the pad's nodes are found by: no other's
+        if len(self._phys.encode()) > PHYS_MAX:
+            # The kernel would keep it cut short: the node would not be found by it, and a seat's
+            # udev rule that matches the prefix would not see the pad as its own either.
+            raise SetupError(f"the virtual pad's physical path {self._phys!r} is longer than {PHYS_MAX} bytes")
         self._requests = self._new_requests()
         # A pad is made when its controller connects, before any input: it says from the start
         # that it is at rest. An event device that has had no report reads its sticks as held in
@@ -658,6 +676,11 @@ class UhidPad:
         except BaseException:  # whatever it was: no file is left open, and so no device behind
             self._close_files()
             raise
+
+    @property
+    def phys(self) -> str:
+        """The physical path the kernel has for the pad (``HID_PHYS``, and its input device's ``phys``)."""
+        return self._phys
 
     # ---- what a pad of another kind says otherwise -----------------------------------------
     def _identity(self, serial: str) -> str:
@@ -926,6 +949,7 @@ __all__ = [
     "PAD_NAME",
     "PAD_PRODUCT",
     "PAD_VENDOR",
+    "PHYS_MAX",
     "REPORT_DESCRIPTOR",
     "NodeWatch",
     "Requests",
@@ -937,6 +961,7 @@ __all__ = [
     "node_events",
     "node_is_held",
     "open_uhid",
+    "pad_phys",
     "rumble_levels",
     "state_from_xinput",
 ]

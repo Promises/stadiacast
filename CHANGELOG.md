@@ -33,6 +33,9 @@ All notable changes to this project are documented here. The format follows
   by a last will of its own connection) and its joins and leaves (`stadiacast/lobby/event`), and
   takes `join` / `leave` commands on `stadiacast/lobby/set`. The controller feels each code press,
   the join and the leave on its motors. `--controller-name SERIAL=NAME` names a controller.
+- `--seat-phys SEAT=PREFIX` (with `--lobby` and `--gamepad uhid` or `dualsense`): the virtual pad
+  of a controller that joins `SEAT` has the physical path `PREFIX/stadiacast/PID/LABEL`, so a udev
+  rule can give its nodes to that seat alone. Seats not named keep `stadiacast/PID/LABEL`.
 
 ## [1.4.0] - 2026-11-25
 

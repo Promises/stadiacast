@@ -24,6 +24,7 @@ from stadiacast.errors import SetupError
 from stadiacast.gamepad import Button, GamepadState
 from stadiacast.uhid_gamepad import (
     EVENT_SIZE,
+    PHYS_MAX,
     REPORT_DESCRIPTOR,
     UHID_CLOSE,
     UHID_CREATE2,
@@ -46,6 +47,7 @@ from stadiacast.uhid_gamepad import (
     input2_event,
     input_report,
     node_events,
+    pad_phys,
     rumble_levels,
     state_from_xinput,
     stick_byte,
@@ -419,6 +421,38 @@ def test_the_hidraw_node_is_found_by_the_pads_physical_path(tmp_path):
     assert find_hidraw("stadiacast/c9", str(tmp_path)) is None
 
 
+def test_the_pads_physical_path_is_its_own_and_a_seats_prefix_goes_in_front():
+    """``stadiacast/PID/LABEL`` with no prefix, as before ``--seat-phys``; a seat's prefix goes in
+    front of it, where a udev rule matching ``seat2/*`` sees it, and the create event carries it."""
+    assert pad_phys("c0", pid=4242) == "stadiacast/4242/c0"
+    assert pad_phys("c0", "", pid=4242) == "stadiacast/4242/c0"
+    assert pad_phys("c1", "seat2", pid=4242) == "seat2/stadiacast/4242/c1"
+    assert pad_phys("c0") == f"stadiacast/{os.getpid()}/c0"
+    event = create2_event("name", pad_phys("c1", "seat2", pid=4242), "uniq")
+    assert event[132:196].rstrip(b"\0") == b"seat2/stadiacast/4242/c1"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the kernel names a device with colons, which no file has there")
+def test_a_seat_pads_hidraw_node_is_found_by_its_prefixed_path_alone(tmp_path):
+    for name, phys, node in (
+        ("0003:18D1:9400.0001", "stadiacast/7/c0", "hidraw4"),
+        ("0003:18D1:9400.0002", "seat2/stadiacast/7/c0", "hidraw6"),
+    ):
+        (tmp_path / name / "hidraw" / node).mkdir(parents=True)
+        (tmp_path / name / "uevent").write_text(f"HID_PHYS={phys}\n")
+    assert find_hidraw("seat2/stadiacast/7/c0", str(tmp_path)) == "/dev/hidraw6"
+    assert find_hidraw("stadiacast/7/c0", str(tmp_path)) == "/dev/hidraw4"
+
+
+def test_a_physical_path_the_kernel_would_cut_short_is_refused(monkeypatch):
+    """Cut to 63 bytes, the path would no longer find the pad's node, nor match its seat's rule."""
+    monkeypatch.setattr(uhid.sys, "platform", "linux")
+    monkeypatch.setattr(uhid, "open_uhid", lambda _flag="": pytest.fail("refused before the device is opened"))
+    prefix = "s" * PHYS_MAX
+    with pytest.raises(SetupError, match=f"longer than {PHYS_MAX} bytes"):
+        uhid.UhidPad("c0", phys_prefix=prefix)
+
+
 @pytest.fixture
 def node(tmp_path) -> str:
     """A file in place of the pad's hidraw node, which programs open and let go of."""
@@ -525,6 +559,22 @@ def test_the_pad_waits_for_its_start_answers_on_its_thread_and_reports(kernel, n
     kernel.settimeout(5)
     while kernel.recv(EVENT_SIZE * 2):  # the state repeated meanwhile, then the end
         pass
+
+
+@linux_only
+def test_a_pad_made_for_a_seat_tells_the_kernel_its_seats_physical_path(kernel):
+    made: list[uhid.UhidPad] = []
+    creating = threading.Thread(target=lambda: made.append(uhid.UhidPad("c0", phys_prefix="seat2")))
+    creating.start()
+    create = kernel.recv(EVENT_SIZE * 2)
+    assert create[132:196].rstrip(b"\0") == f"seat2/{PHYS}".encode()
+    kernel.send(_plain(UHID_START))
+    creating.join(5)
+    (pad,) = made
+    try:
+        assert pad.phys == f"seat2/{PHYS}"
+    finally:
+        pad.close()
 
 
 @linux_only
@@ -943,9 +993,10 @@ class _FakeUhidPad:
     slot = None
     takes_state = True
 
-    def __init__(self, label: str, uniq: str | None = None) -> None:
+    def __init__(self, label: str, uniq: str | None = None, *, phys_prefix: str = "") -> None:
         self.label = label
         self.uniq = ((uniq or "").strip() or label).encode()[:63].decode("utf-8", "ignore") or label
+        self.phys = pad_phys(label, phys_prefix)
         self.device = f"/dev/hidraw{40 + len(self.created)}"
         self.states: list[GamepadState] = []
         self.rumble_cb: Any = None

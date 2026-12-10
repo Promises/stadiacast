@@ -299,11 +299,11 @@ class DualSensePad(UhidPad):
     _charge_state: str | None
     _sequence: int
 
-    def __init__(self, label: str, uniq: str | None = None) -> None:
+    def __init__(self, label: str, uniq: str | None = None, *, phys_prefix: str = "") -> None:
         self._battery = None
         self._charge_state = None
         self._sequence = 0
-        super().__init__(label, uniq)
+        super().__init__(label, uniq, phys_prefix=phys_prefix)
 
     def _identity(self, serial: str) -> str:
         self.mac = mac_bytes(serial)

@@ -25,6 +25,10 @@ DEFAULT_KEY = "certs/privkey.pem"
 
 DOCS = "https://github.com/jkfran/stadiacast/blob/main/docs"
 
+#: The longest --seat-phys prefix: PREFIX/stadiacast/PID/LABEL stays within the 63 bytes the kernel
+#: keeps of a uhid pad's physical path, with a pid of seven digits and a label of up to eleven.
+SEAT_PHYS_MAX = 32
+
 
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(p.strip() for p in value.split(",") if p.strip())
@@ -468,6 +472,15 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         metavar="SERIAL=NAME",
         help="the name the lobby shows for the controller with this serial number (repeatable)",
     )
+    g.add_argument(
+        "--seat-phys",
+        action="append",
+        default=[],
+        metavar="SEAT=PREFIX",
+        help="a controller that joins SEAT gets a virtual pad whose physical path starts with PREFIX/ "
+        "(PREFIX/stadiacast/PID/LABEL), for a udev rule that gives that pad's nodes to that seat alone "
+        "(repeatable; --gamepad uhid or dualsense; a seat not named keeps stadiacast/PID/LABEL)",
+    )
 
     g = ap.add_argument_group("files")
     g.add_argument("--proto-dir", default=None, help="directory with the .descriptor files (default: bundled)")
@@ -519,6 +532,21 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         if not serial.strip() or not name.strip():
             ap.error(f"--controller-name {item!r}: give it as SERIAL=NAME")
         controller_names[serial.strip()] = name.strip()
+    if a.seat_phys and not a.lobby:
+        ap.error("--seat-phys names the seats of --lobby, which is not given")
+    if a.seat_phys and a.gamepad not in ("uhid", "dualsense"):
+        ap.error("--seat-phys sets the physical path of a uhid pad: use --gamepad uhid or dualsense")
+    seat_phys: dict[str, str] = {}
+    for item in a.seat_phys:
+        seat, _, prefix = item.partition("=")
+        seat, prefix = seat.strip(), prefix.strip()
+        if not seat or not prefix:
+            ap.error(f"--seat-phys {item!r}: give it as SEAT=PREFIX")
+        if prefix.startswith("/") or prefix.endswith("/") or any(c.isspace() for c in prefix):
+            ap.error(f"--seat-phys {item!r}: PREFIX has no space and no / at either end")
+        if len(prefix.encode()) > SEAT_PHYS_MAX:
+            ap.error(f"--seat-phys {item!r}: PREFIX is at most {SEAT_PHYS_MAX} bytes (the kernel keeps 63 of the path)")
+        seat_phys[seat] = prefix
     if not wire_id_valid(a.rpc_wire_id):
         ap.error(f"--rpc-wire-id {a.rpc_wire_id:#x}: the controller drops it (valid: 1..255, 0xfffe, 0xffff)")
     rpc_responses: dict[str, bytes] = {}
@@ -608,6 +636,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         mqtt_discovery_prefix="" if a.mqtt_discovery_prefix == "off" else a.mqtt_discovery_prefix,
         lobby=a.lobby,
         controller_names=controller_names,
+        seat_phys=seat_phys,
         proto_dir=a.proto_dir,
         log_dir=a.log_dir,
         preset=a.preset,

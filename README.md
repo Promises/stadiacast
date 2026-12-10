@@ -498,6 +498,14 @@ session, which `--gamepad` starts at READY, so a controller feels its presses ab
 it connects. With `--mic ptt` the Assistant button of the combo also opens the microphone while
 held. `/_status` shows the lobby under `lobby`, and a pad's seat under `gamepads`.
 
+With `--gamepad uhid` or `dualsense`, `--seat-phys SEAT=PREFIX` (repeatable) puts `PREFIX/` in
+front of the physical path of the pad of a controller that joins `SEAT`:
+`seat2/stadiacast/PID/LABEL` for `--seat-phys seat2=seat2`. The kernel shows it as the HID
+device's `HID_PHYS` and the input device's `phys`, so a udev rule can give that pad's event, js
+and hidraw nodes to that seat's user alone. A seat that is not named, and every seat without the
+flag, keeps `stadiacast/PID/LABEL`. A controller changes seats by leaving and joining again, which
+makes its pad anew with the new seat's path. The `gamepad_created` record names the pad's `phys`.
+
 ## Development
 
 ```sh

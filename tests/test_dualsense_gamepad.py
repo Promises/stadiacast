@@ -491,8 +491,9 @@ class _FakeDualSensePad:
     slot = None
     takes_state = True
 
-    def __init__(self, label: str, uniq: str | None = None) -> None:
+    def __init__(self, label: str, uniq: str | None = None, *, phys_prefix: str = "") -> None:
         self.label = label
+        self.phys_prefix = phys_prefix
         self.mac = mac_bytes((uniq or "").strip() or label)
         self.uniq = mac_string(self.mac)
         self.device = f"/dev/hidraw{50 + len(self.created)}"

@@ -127,6 +127,9 @@ class Config:
     # -- the pad lobby (needs mqtt and a gamepad): a virtual pad only for a controller that joined a seat --
     lobby: bool = False  # PREFIX/lobby state and events, PREFIX/lobby/set commands, steambox/seat/+ presence
     controller_names: dict[str, str] = field(default_factory=dict)  # serial -> the name the lobby shows
+    #: seat -> what the physical path of a uhid pad that joins it starts with (--seat-phys), so
+    #: udev can give that pad's nodes to that seat alone; a seat not named keeps ``stadiacast/...``.
+    seat_phys: dict[str, str] = field(default_factory=dict)
 
     # -- misc ------------------------------------------------------------------------------
     proto_dir: str | None = None  # directory with the .descriptor files (None: the package's schemas/)

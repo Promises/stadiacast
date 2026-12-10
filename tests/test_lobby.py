@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from stadiacast import mqtt, receiver
+from stadiacast import mqtt, receiver, virtual_gamepad
 from stadiacast.cli import parse_args
 from stadiacast.config import Config
 from stadiacast.controller import ControllerSnapshot
@@ -32,8 +32,11 @@ from stadiacast.lobby import (
     local_iso,
 )
 from stadiacast.mqtt import LobbyBridge, MqttBridge, MqttSettings, lobby_client_id
+from stadiacast.uhid_gamepad import pad_phys
+from stadiacast.virtual_gamepad import VirtualGamepads
 from tests.helpers import connect_firmware_flow, make_receiver, single, wait_for
 from tests.test_mqtt import FakeBroker
+from tests.test_uhid_gamepad import _FakeUhidPad
 from tests.test_virtual_gamepad import _FakePad, _with_fake_pads
 
 SETTINGS = MqttSettings(host="broker.lan", node="steambox")
@@ -697,6 +700,96 @@ def test_the_lobby_client_has_its_own_id_and_its_last_will_clears_the_state(monk
     assert plain["identifier"] == "stadiacast-steambox" and plain["will"].topic == "stadiacast/receiver/steambox/status"
 
 
+# ---- a seat's physical path (--seat-phys) -------------------------------------------------
+def _seated_uhid_pads(monkeypatch, seat_phys: dict[str, str]) -> tuple[Harness, VirtualGamepads]:
+    """A lobby whose gate is the real ``--gamepad uhid`` pads, with the kernel's pad faked: what a
+    pad is made with is what a seat's join asked for."""
+    monkeypatch.setattr(virtual_gamepad, "check_uhid_available", lambda: None)
+    monkeypatch.setattr(virtual_gamepad, "UhidPad", _FakeUhidPad)
+    _FakeUhidPad.created.clear()
+    h = Harness()
+    for ctl in h.rx.controllers.values():  # what the pads read of a controller as well
+        ctl.device_id = None
+        ctl.session = {"display": {"battery_percent": None, "charge_state": None}}
+    h.rx.live_changed = lambda: None  # type: ignore[attr-defined]
+    cfg = Config(cert="", key="", gamepad="uhid", lobby=True, seat_phys=seat_phys)
+    pads = VirtualGamepads.create(cfg, lambda *_a, **_k: None, h.rx)  # type: ignore[arg-type]
+    pads.lobby, h.lobby.gate = h.lobby, pads
+    for seat in ("seat0", "seat2"):
+        h.lobby.seat_presence(seat, {"v": 1, "seat": seat, "online": True})
+    return h, pads
+
+
+def _live_pads() -> list[_FakeUhidPad]:
+    return [pad for pad in _FakeUhidPad.created if not pad.closed]
+
+
+def test_a_pad_that_joins_a_seat_with_a_prefix_gets_that_seats_physical_path(monkeypatch) -> None:
+    """seat2's pad is ``seat2/stadiacast/PID/LABEL``; one that leaves and joins seat0 gets a new pad
+    with the plain path, and back on seat2 the prefix again: the pad is made anew at every join."""
+
+    async def body() -> None:
+        h, pads = _seated_uhid_pads(monkeypatch, {"seat2": "seat2"})
+        h.send("c0")
+        h.enter("c0", "seat2")
+        await wait_for(lambda: len(_FakeUhidPad.created) == 1)
+        first = _FakeUhidPad.created[0]
+        assert first.phys == pad_phys("c0", "seat2") and pads.status()["c0"]["seat"] == "seat2"
+
+        assert h.lobby.command({"controller": "c0", "action": "leave"})
+        assert first.closed
+        h.enter("c0", "seat0")
+        await wait_for(lambda: len(_FakeUhidPad.created) == 2)
+        assert _FakeUhidPad.created[1].phys == pad_phys("c0")  # seat 1's pads are as they were
+
+        assert h.lobby.command({"controller": "c0", "action": "leave"})
+        assert h.lobby.command({"controller": "c0", "action": "join", "seat": "seat2"})
+        await wait_for(lambda: len(_FakeUhidPad.created) == 3)
+        assert [pad.phys for pad in _live_pads()] == [pad_phys("c0", "seat2")]
+        h.lobby.close()
+        pads.close()
+        await pads.wait_closed()
+
+    run(body)
+
+
+def test_a_seat_change_while_the_pad_is_made_gets_the_new_seats_path(monkeypatch) -> None:
+    """Joined to seat2, left and joined to seat0 before the pad was made: whatever the pad being
+    made was given, the one that stays is seat0's."""
+
+    async def body() -> None:
+        h, pads = _seated_uhid_pads(monkeypatch, {"seat2": "seat2"})
+        h.send("c0")
+        h.enter("c0", "seat2")  # the pad is asked for, and made in a worker thread later
+        assert h.lobby.command({"controller": "c0", "action": "leave"})
+        h.enter("c0", "seat0")
+        await wait_for(lambda: _live_pads() and pads.status().get("c0"))
+        await asyncio.sleep(0.05)
+        assert [pad.phys for pad in _live_pads()] == [pad_phys("c0")]
+        assert pads.status()["c0"]["seat"] == "seat0"
+        h.lobby.close()
+        pads.close()
+        await pads.wait_closed()
+
+    run(body)
+
+
+def test_without_seat_phys_every_seats_pad_keeps_the_plain_path(monkeypatch) -> None:
+    async def body() -> None:
+        h, pads = _seated_uhid_pads(monkeypatch, {})
+        h.send("c0")
+        h.send("c1")
+        h.enter("c0", "seat2")
+        h.enter("c1", "seat0")
+        await wait_for(lambda: len(_live_pads()) == 2)
+        assert sorted(pad.phys for pad in _live_pads()) == [pad_phys("c0"), pad_phys("c1")]
+        h.lobby.close()
+        pads.close()
+        await pads.wait_closed()
+
+    run(body)
+
+
 # ---- the flags ----------------------------------------------------------------------------
 def test_the_lobby_flags() -> None:
     base = ["--mqtt", "mqtt://192.168.3.233", "--gamepad", "uhid"]
@@ -710,6 +803,28 @@ def test_the_lobby_flags() -> None:
         [*base, "--controller-name", f"{SERIAL0}=Henning"],  # no --lobby
         [*base, "--lobby", "--controller-name", "Henning"],
         [*base, "--lobby", "--controller-name", "=Henning"],
+    ):
+        with pytest.raises(SystemExit):
+            parse_args(argv)
+
+
+def test_the_seat_phys_flags() -> None:
+    base = ["--mqtt", "mqtt://192.168.3.233", "--gamepad", "uhid", "--lobby"]
+    assert parse_args(base).seat_phys == {}  # none given: every pad keeps stadiacast/PID/LABEL
+    cfg = parse_args([*base, "--seat-phys", "seat2=seat2", "--seat-phys", " seat3 = box/seat3 "])
+    assert cfg.seat_phys == {"seat2": "seat2", "seat3": "box/seat3"}
+    dualsense = ["--mqtt", "mqtt://broker", "--gamepad", "dualsense", "--lobby", "--seat-phys", "seat2=seat2"]
+    assert parse_args(dualsense).seat_phys == {"seat2": "seat2"}
+    for argv in (
+        ["--mqtt", "mqtt://broker", "--gamepad", "uhid", "--seat-phys", "seat2=seat2"],  # no --lobby
+        ["--mqtt", "mqtt://broker", "--gamepad", "uinput", "--lobby", "--seat-phys", "seat2=seat2"],  # not uhid
+        [*base, "--seat-phys", "seat2"],
+        [*base, "--seat-phys", "=seat2"],
+        [*base, "--seat-phys", "seat2="],
+        [*base, "--seat-phys", "seat2=/seat2"],
+        [*base, "--seat-phys", "seat2=seat2/"],
+        [*base, "--seat-phys", "seat2=seat 2"],
+        [*base, "--seat-phys", "seat2=" + "s" * 33],  # the path would not fit the kernel's 63 bytes
     ):
         with pytest.raises(SystemExit):
             parse_args(argv)
